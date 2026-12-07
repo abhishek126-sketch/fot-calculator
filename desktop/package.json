@@ -1,7 +1,7 @@
 {
   "name": "fot-calculator",
   "productName": "FOT Calculator",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Forced Oscillation Technique and spirometry reference calculator (offline desktop)",
   "author": "Dr Abhishek Singh",
   "license": "UNLICENSED",
