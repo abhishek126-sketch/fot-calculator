@@ -105,3 +105,17 @@ test('FEF25-75 and PEF are values only (no GLI Global equations)', () => {
   assert.deepEqual(r.extras.map(e => e.name), ['FEF25-75', 'PEF']);
   assert.equal(r.rows.some(x => /FEF|PEF/.test(x.name)), false);
 });
+
+test('spirometry plausibility warnings, dysanapsis note, and post-BD normalization note', () => {
+  const swapped = S.interpret({ ...base, pre: { fev1: 3.2, fvc: 2.9 } });
+  assert.ok(swapped.warnings.some(w => /exceeds FVC/.test(w)));
+  const mlEntered = S.interpret({ ...base, pre: { fev1: 2850, fvc: 3600 } });
+  assert.ok(mlEntered.warnings.some(w => /not entered in mL/.test(w)));
+  // Obstruction (FEV1/FVC < LLN) with FEV1 z >= -1.645 -> dysanapsis/early obstruction note + post-BD normalization
+  const fvcHigh = atZ(P.fvc, 1.5);
+  const fev1Norm = atZ(P.fev1, -0.5);
+  const dys = S.interpret({ ...base, pre: { fev1: fev1Norm, fvc: fvcHigh }, post: { fev1: fvcHigh * P.ratio.pred, fvc: fvcHigh } });
+  assert.equal(dys.patternKey, 'obstruction');
+  assert.ok(dys.notes.some(n => /dysanapsis/i.test(n)));
+  assert.ok(dys.notes.some(n => /normalized/i.test(n)));
+});

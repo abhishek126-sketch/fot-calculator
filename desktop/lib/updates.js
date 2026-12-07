@@ -73,7 +73,24 @@ function localUpdatePath(updatesRoot, version, dateStr) {
   return path.join(updatesRoot, updateFolderName(dateStr, version));
 }
 
+function isInsideDir(parentDir, targetPath) {
+  if (!parentDir || !targetPath) return false;
+  const rel = path.relative(path.resolve(parentDir), path.resolve(targetPath));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function isAllowedDownloadUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    return u.hostname === 'github.com' || u.hostname === 'objects.githubusercontent.com' || u.hostname === 'release-assets.githubusercontent.com';
+  } catch {
+    return false;
+  }
+}
+
 module.exports = {
   REPO, isDesktopTag, parseVersion, cmpSemver,
-  fetchLatestDesktopRelease, sha256Buffer, parseSha256File, localUpdatePath, updateFolderName
+  fetchLatestDesktopRelease, sha256Buffer, parseSha256File, localUpdatePath, updateFolderName,
+  isInsideDir, isAllowedDownloadUrl
 };

@@ -2,12 +2,50 @@
 (function (root) {
   'use strict';
   const KEY = 'fotCalc.savedTests.v1';
+  let scope = null;
+
+  function activeKey() {
+    return scope ? (KEY + '.' + scope) : KEY;
+  }
+  function setScope(s) {
+    const clean = String(s || '').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+    scope = clean || null;
+    return activeKey();
+  }
+  function migrateLegacyScope(targetScope) {
+    try {
+      const legacyRaw = localStorage.getItem(KEY);
+      if (!legacyRaw) return false;
+      const prevScope = scope;
+      setScope(targetScope);
+      const targetKey = activeKey();
+      const existing = localStorage.getItem(targetKey);
+      if (!existing) {
+        localStorage.setItem(targetKey, legacyRaw);
+      } else {
+        const merged = mergeStores(JSON.parse(existing || '{}'), JSON.parse(legacyRaw || '{}'));
+        localStorage.setItem(targetKey, JSON.stringify(merged.data));
+      }
+      localStorage.removeItem(KEY);
+      scope = prevScope;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
 
   function loadAll() {
-    try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; }
+    try { return JSON.parse(localStorage.getItem(activeKey()) || '{}'); } catch (e) { return {}; }
   }
   function saveAll(obj) {
-    localStorage.setItem(KEY, JSON.stringify(obj));
+    try {
+      localStorage.setItem(activeKey(), JSON.stringify(obj));
+    } catch (e) {
+      if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
+        throw new Error('Browser storage is full — export a JSON backup and delete old tests.');
+      }
+      throw e;
+    }
   }
   function patientKey(id, name) {
     const a = (id || '').trim().toLowerCase();
@@ -19,23 +57,64 @@
     const k = patientKey(id, name);
     return (all[k] || []).slice().sort((a, b) => (b.testDate || '').localeCompare(a.testDate || ''));
   }
+  function listMatchingPatient(id, name) {
+    const all = loadAll();
+    const a = (id || '').trim().toLowerCase();
+    const b = (name || '').trim().toLowerCase();
+    const primary = patientKey(id, name);
+    const seen = new Set();
+    const out = [];
+    (all[primary] || []).forEach(r => {
+      if (r && r.id && !seen.has(r.id)) { seen.add(r.id); out.push(r); }
+    });
+    if (a && b && b !== a && all[b]) {
+      all[b].forEach(r => {
+        if (r && r.id && !seen.has(r.id)) {
+          seen.add(r.id);
+          out.push(Object.assign({ _matchedByName: true }, r));
+        }
+      });
+    }
+    return out.sort((aRec, bRec) => (bRec.testDate || '').localeCompare(aRec.testDate || ''));
+  }
   function saveTest(record) {
     const all = loadAll();
     const k = patientKey(record.ptId, record.ptName);
     if (!all[k]) all[k] = [];
     const now = new Date().toISOString();
-    record.savedAt = now;
+    record.savedAt = record.savedAt || now;
     record.updatedAt = now;
     record.id = record.id || ('t_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
-    all[k].push(record);
+    const idx = all[k].findIndex(t => t.id === record.id);
+    if (idx >= 0) all[k][idx] = record;
+    else all[k].push(record);
     saveAll(all);
     return record;
   }
-  function deleteTest(ptId, ptName, testId) {
+  function listAllTests() {
     const all = loadAll();
-    const k = patientKey(ptId, ptName);
-    all[k] = (all[k] || []).filter(t => t.id !== testId);
+    const out = [];
+    Object.keys(all).forEach(pk => {
+      (all[pk] || []).forEach(rec => out.push({ patientKey: pk, record: rec }));
+    });
+    return out.sort((a, b) => (b.record.testDate || b.record.updatedAt || '').localeCompare(a.record.testDate || a.record.updatedAt || ''));
+  }
+  function deleteTest(ptId, ptName, testId, fallbackKey) {
+    const all = loadAll();
+    const k = fallbackKey || patientKey(ptId, ptName);
+    if (all[k]) {
+      all[k] = all[k].filter(t => t.id !== testId);
+      if (!all[k].length) delete all[k];
+    } else {
+      Object.keys(all).forEach(pk => {
+        all[pk] = (all[pk] || []).filter(t => t.id !== testId);
+        if (!all[pk].length) delete all[pk];
+      });
+    }
     saveAll(all);
+  }
+  function clearAll() {
+    try { localStorage.removeItem(activeKey()); } catch (e) { /* ignore */ }
   }
   function exportJSON() {
     return JSON.stringify({
@@ -135,7 +214,7 @@
 
   /** Compare two saved evaluation snapshots. */
   function compare(prev, curr) {
-    const params = ['r5', 'rhi', 'x5', 'ax', 'fres', 'fev1', 'fvc', 'fev1fvc'];
+    const params = ['r5', 'rhi', 'r5_19', 'x5', 'ax', 'fres', 'fev1', 'fvc', 'fev1fvc'];
     const rows = [];
     params.forEach(p => {
       const a = prev.measured && prev.measured[p];
@@ -148,16 +227,24 @@
       if (za != null && zb != null) dz = zb - za;
       rows.push({ param: p, prev: a, curr: b, prevZ: za, currZ: zb, pctChange: pct, deltaZ: dz });
     });
+    const warnings = [];
+    const deviceMismatch = !!(prev.devId && curr.devId && prev.devId !== curr.devId) ||
+      (prev.ped != null && curr.ped != null && prev.ped !== curr.ped);
+    if (deviceMismatch) {
+      warnings.push(`Different reference set / device between visits (${prev.refShort || prev.devId || 'previous'} vs ${curr.refShort || curr.devId || 'current'}) — direct resistance/reactance and z-score comparison may not be valid.`);
+    }
     return {
       prevDate: prev.testDate, currDate: curr.testDate,
       rows,
+      deviceMismatch,
+      warnings,
       note: 'No validated minimal clinically important difference (MCID) for between-visit FOT or spirometry change is applied here (spirometry values are pre-bronchodilator). Values and Δz are shown for clinical correlation. Within-session CoV targets (ERS 2020) are quality metrics, not visit-to-visit significance thresholds.'
     };
   }
 
   const api = {
-    loadAll, saveTest, listForPatient, deleteTest, exportJSON, importJSON, compare, patientKey,
-    mergeStores, replaceAll, contentEqual
+    loadAll, saveTest, listForPatient, listMatchingPatient, listAllTests, deleteTest, clearAll, exportJSON, importJSON, compare, patientKey,
+    mergeStores, replaceAll, contentEqual, setScope, activeKey, migrateLegacyScope
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FOTSTORE = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

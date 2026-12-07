@@ -103,6 +103,14 @@
     };
     const A = phase('Pre-BD', pre), B = (has(post.fev1) || has(post.fvc)) ? phase('Post-BD', post) : null;
     out.pre = A; out.post = B;
+    for (const ph of [A, B].filter(Boolean)) {
+      if (ph.fev1 != null && ph.fvc != null && ph.fev1 > ph.fvc) {
+        out.warnings.push(`${ph.label} FEV1 (${ph.fev1.toFixed(2)} L) exceeds FVC (${ph.fvc.toFixed(2)} L) — check for swapped inputs or manoeuvre artifact.`);
+      }
+      if ((ph.fev1 != null && ph.fev1 > 12) || (ph.fvc != null && ph.fvc > 15)) {
+        out.warnings.push(`${ph.label} volume looks implausibly high for litres (L) — verify values were not entered in mL.`);
+      }
+    }
     // table rows (screen + PDF): measured, predicted, LLN, z, % predicted for each phase
     const add = (name, unit, key, ph, dp) => {
       const m = ph[key]; if (m == null) return;
@@ -134,6 +142,12 @@
     out.severity = sev; out.severityLabel = sev ? `${SEV_LABEL[sev]} (FEV1 z ${z1.toFixed(2)})` : null;
     out.lines.push(`Pattern (ATS/ERS 2022, ${X.label}): ${pattern}.`);
     if (sev) out.lines.push(`Severity (ATS/ERS 2022, by FEV1 z-score): ${SEV_LABEL[sev]} (z ${z1.toFixed(2)}; mild -1.645 to -2.5, moderate -2.5 to -4, severe below -4).`);
+    if ((patternKey === 'obstruction' || patternKey === 'mixed') && z1 != null && z1 >= -Z) {
+      out.notes.push('FEV1 is within normal limits (z >= -1.645) despite reduced FEV1/FVC — consider physiological dysanapsis (if FVC is high and asymptomatic) or early airflow obstruction.');
+    }
+    if (patternKey === 'restrictive') {
+      out.notes.push('Low FVC with normal FEV1/FVC may reflect true restriction, a non-specific ventilatory pattern, or incomplete expiration — measure lung volumes (TLC) to confirm.');
+    }
 
     // ---- bronchodilator response: ATS/ERS 2022, change > 10% of the predicted value in FEV1 or FVC ----
     out.bdr = [];
@@ -147,6 +161,9 @@
       const pos = out.bdr.filter(b => b.positive);
       out.bdrPositive = pos.length > 0;
       out.lines.push(`Bronchodilator response (ATS/ERS 2022, > 10% of predicted): ${pos.length ? 'POSITIVE in ' + pos.map(b => `${b.name} (+${b.pctPred.toFixed(1)}% of predicted)`).join(' and ') : 'not significant (' + out.bdr.map(b => `${b.name} ${b.pctPred >= 0 ? '+' : ''}${b.pctPred.toFixed(1)}%`).join(', ') + ' of predicted)'}.`);
+    }
+    if ((patternKey === 'obstruction' || patternKey === 'mixed') && B && B.z.ratio != null && B.z.ratio >= -Z) {
+      out.notes.push('Post-BD FEV1/FVC normalized (>= LLN), supporting reversible airflow obstruction.');
     }
 
     // ---- GOLD 2025: post-BD FEV1/FVC < 0.70; grade by post-BD FEV1 % predicted ----

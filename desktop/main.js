@@ -241,7 +241,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   });
   mainWindow.setMenuBarVisibility(false);
@@ -539,39 +539,48 @@ ipcMain.handle('desktop:checkUpdates', async () => {
   };
 });
 
-ipcMain.handle('desktop:downloadUpdate', async (_e, { url, version, exeName, shaUrl }) => {
+ipcMain.handle('desktop:downloadUpdate', async (_e, req) => {
   requireSession();
+  // Resolve release metadata in the main process rather than trusting arbitrary URLs from renderer.
+  const latest = await updates.fetchLatestDesktopRelease();
+  if (!latest || !latest.exeUrl) throw new Error('No desktop release installer found');
+  if (req && req.version && req.version !== latest.version) throw new Error('Requested release version does not match latest release');
+  if (!updates.isAllowedDownloadUrl(latest.exeUrl)) throw new Error('Untrusted download host');
+  if (!latest.shaUrl || !updates.isAllowedDownloadUrl(latest.shaUrl)) throw new Error('Release SHA-256 checksum asset missing — download aborted');
   const dirs = fotDirs();
   const dateStr = new Date().toISOString().slice(0, 10);
-  const destDir = updates.localUpdatePath(dirs.updates, version, dateStr);
+  const destDir = updates.localUpdatePath(dirs.updates, latest.version, dateStr);
   ensureDir(destDir);
-  const name = exeName || path.basename(new URL(url).pathname);
+  const name = path.basename(latest.exeName || path.basename(new URL(latest.exeUrl).pathname));
   const destFile = path.join(destDir, name);
-  const res = await fetch(url, { headers: { 'User-Agent': 'FOT-Calculator-Desktop' } });
+  const res = await fetch(latest.exeUrl, { headers: { 'User-Agent': 'FOT-Calculator-Desktop' } });
   if (!res.ok) throw new Error('Download failed: HTTP ' + res.status);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (shaUrl) {
-    const shaRes = await fetch(shaUrl, { headers: { 'User-Agent': 'FOT-Calculator-Desktop' } });
-    if (shaRes.ok) {
-      const shaText = await shaRes.text();
-      const expected = updates.parseSha256File(shaText, name);
-      const actual = updates.sha256Buffer(buf);
-      if (expected && expected !== actual) {
-        throw new Error('SHA-256 mismatch — download aborted');
-      }
-    }
+  const shaRes = await fetch(latest.shaUrl, { headers: { 'User-Agent': 'FOT-Calculator-Desktop' } });
+  if (!shaRes.ok) throw new Error('SHA-256 checksum download failed: HTTP ' + shaRes.status);
+  const shaText = await shaRes.text();
+  const expected = updates.parseSha256File(shaText, name);
+  if (!expected) throw new Error('Could not parse expected SHA-256 checksum — download aborted');
+  const actual = updates.sha256Buffer(buf);
+  if (expected !== actual) {
+    throw new Error('SHA-256 mismatch — download aborted');
   }
   await fsp.writeFile(destFile, buf);
   // write local sha
-  await fsp.writeFile(destFile + '.sha256', updates.sha256Buffer(buf) + '  ' + name + '\n');
-  return { path: destFile, dir: destDir, sha256: updates.sha256Buffer(buf) };
+  await fsp.writeFile(destFile + '.sha256', actual + '  ' + name + '\n');
+  return { path: destFile, dir: destDir, sha256: actual };
 });
 
 ipcMain.handle('desktop:installUpdate', async (_e, installerPath) => {
   requireSession();
-  if (!installerPath || !fs.existsSync(installerPath)) throw new Error('Installer not found');
+  const dirs = fotDirs();
+  if (!installerPath || !updates.isInsideDir(dirs.updates, installerPath) || !/\.exe$/i.test(installerPath)) {
+    throw new Error('Installer path must be an .exe inside the Updates folder');
+  }
+  const resolved = path.resolve(installerPath);
+  if (!fs.existsSync(resolved)) throw new Error('Installer not found');
   // Launch NSIS installer and quit so files can be replaced
-  spawn(installerPath, [], { detached: true, stdio: 'ignore' }).unref();
+  spawn(resolved, [], { detached: true, stdio: 'ignore' }).unref();
   setTimeout(() => app.quit(), 500);
   return { ok: true };
 });

@@ -70,3 +70,33 @@ test('children: adult BMI cut-offs are not applied', () => {
   assert.equal(adult.asian, 'Overweight');
   assert.equal(adult.who, 'Normal');
 });
+
+test('FOT BDR evaluates ERS thresholds and warns when baseline X5 is near zero', () => {
+  const bdr = E.evaluateBDR(
+    { r5: 8.0, x5: -0.2, ax: 20.0 },
+    { r5post: 4.5, x5post: -0.05, axpost: 3.5 },
+    { x5: -0.2 },
+    { x5post: -0.05 }
+  );
+  const r5 = bdr.find(b => b.param === 'R5');
+  const x5 = bdr.find(b => b.param === 'X5');
+  const ax = bdr.find(b => b.param === 'AX');
+  assert.equal(r5.positive, true);
+  assert.equal(ax.positive, true);
+  assert.equal(x5.positive, true);
+  assert.match(x5.caution, /near zero/);
+});
+
+test('EFL, QC, FOT summary, spirometry correlation, and 18-19y PulmoScan eligibility', () => {
+  assert.equal(E.evaluateEFL(-0.5, -3.5).positive, true);
+  assert.equal(E.evaluateEFL(-0.5, -2.0).positive, false);
+  assert.equal(E.evaluateQC(11, 35).acceptable, false);
+  assert.equal(E.evaluateQC(11, 10).acceptable, true);
+  const sum = E.summarizeFOT({ rows: [{ name: 'R5', z: 2.1 }, { name: 'R5-19', z: 2.0 }, { name: 'X5', z: -2.2 }] });
+  assert.equal(sum.abnormal, true);
+  assert.match(sum.pattern, /peripheral/i);
+  const corr = E.correlateFOTAndSpirometry(sum, { patternKey: 'normal' });
+  assert.match(corr, /Normal spirometry with abnormal oscillometry/);
+  assert.ok(E.eligibleSets(19).some(s => s.id === 'pulmoscan'));
+  assert.ok(!E.eligibleSets(20).some(s => s.id === 'pulmoscan'));
+});

@@ -144,7 +144,19 @@
     $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginGo').click(); });
   }
 
+  function lockSessionScope() {
+    if (root.FOTSTORE && root.FOTSTORE.setScope) {
+      root.FOTSTORE.setScope('__locked__');
+      root.FOTSTORE.replaceAll({});
+    }
+    const cmpOut = $('compareOut');
+    if (cmpOut) cmpOut.innerHTML = '';
+    if (typeof root.refreshCompareSelect === 'function') root.refreshCompareSelect();
+    if (typeof root.renderSavedTestsPanel === 'function') root.renderSavedTestsPanel();
+  }
+
   async function bootAfterLicence() {
+    lockSessionScope();
     infoCache = await root.fotDesktop.getInfo();
     if (infoCache.needsAdminSetup) showAdminSetup();
     else if (!infoCache.session) showLogin();
@@ -157,6 +169,13 @@
     injectUi();
     hideBrowserDriveSync();
     infoCache = await root.fotDesktop.getInfo();
+    if (root.FOTSTORE && root.FOTSTORE.setScope && infoCache.session && infoCache.session.username) {
+      const uname = infoCache.session.username;
+      if (infoCache.session.role === 'admin' && root.FOTSTORE.migrateLegacyScope) {
+        root.FOTSTORE.migrateLegacyScope(uname);
+      }
+      root.FOTSTORE.setScope(uname);
+    }
     await refreshFolderLabel();
     applyLicenceToPage();
     if (infoCache.licence && !infoCache.licence.ok) { showLicenceGate(infoCache.licence); return; }
@@ -167,12 +186,14 @@
     document.addEventListener('keydown', () => root.fotDesktop.touchSession());
     root.fotDesktop.onSessionLocked(() => {
       unlocked = false;
+      lockSessionScope();
       showLogin();
     });
   }
   // Subscription lapsed while the app was open (main process re-checks every 30 min).
   if (root.fotDesktop.onLicenceLocked) root.fotDesktop.onLicenceLocked(async () => {
     unlocked = false;
+    lockSessionScope();
     infoCache = await root.fotDesktop.getInfo();
     showLicenceGate(infoCache.licence || {});
   });
@@ -213,6 +234,7 @@
       ? ` (${listed.skipped.length} skipped — not synced / not a test JSON)` : '';
     setMsg(`Loaded ${listed.records.length} report(s)${skipNote}. Conflicts kept: ${merged.conflictCount}.`);
     if (typeof root.refreshCompareSelect === 'function') root.refreshCompareSelect();
+    if (typeof root.renderSavedTestsPanel === 'function') root.renderSavedTestsPanel();
   }
 
   async function persistToFolder(record, pdfBase64) {
@@ -311,6 +333,7 @@
     $('desktopLogout')?.addEventListener('click', async () => {
       await root.fotDesktop.logout();
       unlocked = false;
+      lockSessionScope();
       showLogin();
     });
     $('desktopCheckUpd')?.addEventListener('click', checkUpdatesUi);
@@ -318,7 +341,7 @@
       const r = await root.fotDesktop.installFromFile();
       if (r.canceled) return;
       const panel = $('desktopUpdPanel');
-      panel.innerHTML = `Copied to <code>${r.path}</code>. <button type="button" class="primary" id="updInstallNow">Install now</button>`;
+      panel.innerHTML = `Copied to <code>${escH(r.path)}</code>. <button type="button" class="primary" id="updInstallNow">Install now</button>`;
       $('updInstallNow').onclick = () => root.fotDesktop.installUpdate(r.path);
     });
     $('desktopShareUpd')?.addEventListener('click', () => root.fotDesktop.shareUpdate());
@@ -371,24 +394,21 @@
       const r = await root.fotDesktop.checkUpdates();
       if (!r.latest) { panel.textContent = 'No desktop releases found.'; return; }
       if (!r.updateAvailable) {
-        panel.innerHTML = `You are on v${r.current}. Latest is v${r.latest.version} — up to date.`;
+        panel.innerHTML = `You are on v${escH(r.current)}. Latest is v${escH(r.latest.version)} — up to date.`;
         return;
       }
       panel.innerHTML = `
-        <p><strong>Update available:</strong> v${r.current} → <strong>v${r.latest.version}</strong></p>
-        <pre style="white-space:pre-wrap;font-size:11px;max-height:120px;overflow:auto;background:#f8fafc;padding:8px;border-radius:6px;">${(r.latest.body || '').replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))}</pre>
+        <p><strong>Update available:</strong> v${escH(r.current)} → <strong>v${escH(r.latest.version)}</strong></p>
+        <pre style="white-space:pre-wrap;font-size:11px;max-height:120px;overflow:auto;background:#f8fafc;padding:8px;border-radius:6px;">${escH(r.latest.body || '')}</pre>
         <button type="button" class="primary" id="updDownload">Download to Updates folder</button>
       `;
       $('updDownload').onclick = async () => {
         panel.textContent = 'Downloading…';
         try {
           const d = await root.fotDesktop.downloadUpdate({
-            url: r.latest.exeUrl,
-            version: r.latest.version,
-            exeName: r.latest.exeName,
-            shaUrl: r.latest.shaUrl
+            version: r.latest.version
           });
-          panel.innerHTML = `Downloaded to <code>${d.path}</code> (SHA-256 verified if provided).<br>
+          panel.innerHTML = `Downloaded to <code>${escH(d.path)}</code> (SHA-256 verified).<br>
             <button type="button" class="primary" id="updInstallNow">Install now</button>
             <button type="button" class="secondary" id="updShare">Share update folder</button>`;
           $('updInstallNow').onclick = () => root.fotDesktop.installUpdate(d.path);

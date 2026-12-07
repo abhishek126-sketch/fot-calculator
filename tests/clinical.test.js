@@ -67,3 +67,81 @@ test('storage patientKey prefers id', () => {
   assert.equal(S.patientKey('UH1', 'Bob'), 'uh1');
   assert.equal(S.patientKey('', 'Bob'), 'bob');
 });
+
+test('cmToFeetInches rolls 12.00 inches into next foot', () => {
+  const fi = C.cmToFeetInches(182.87);
+  assert.equal(fi.ft, 6);
+  assert.equal(fi.inch, 0);
+});
+
+test('storage compare warns on device mismatch and tracks r5_19', () => {
+  const prev = { devId: 'resmon_de', ped: true, refShort: 'De 2020', measured: { r5: 6, r5_19: 1.2 }, z: { r5: 1.1, r5_19: 0.8 } };
+  const curr = { devId: 'tremoflo', ped: true, refShort: 'Ducharme 2022', measured: { r5: 6.5, r5_19: 1.5 }, z: { r5: 1.4, r5_19: 1.1 } };
+  const c = S.compare(prev, curr);
+  assert.equal(c.deviceMismatch, true);
+  assert.equal(c.warnings.length, 1);
+  assert.ok(c.rows.some(r => r.param === 'r5_19'));
+});
+
+test('storage setScope isolates users and saveTest updates same id without duplicating', () => {
+  const mem = new Map();
+  global.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k)
+  };
+  try {
+    S.setScope('dr_a');
+    const saved = S.saveTest({ ptId: 'P1', ptName: 'Alice', testDate: '2026-12-01', measured: { r5: 4.1 } });
+    S.saveTest({ id: saved.id, ptId: 'P1', ptName: 'Alice', testDate: '2026-12-01', measured: { r5: 4.3 } });
+    assert.equal(S.listForPatient('P1', 'Alice').length, 1);
+    assert.equal(S.listForPatient('P1', 'Alice')[0].measured.r5, 4.3);
+
+    S.setScope('dr_b');
+    assert.equal(S.listForPatient('P1', 'Alice').length, 0);
+    S.setScope(null);
+  } finally {
+    delete global.localStorage;
+  }
+});
+
+test('1c storage listMatchingPatient, deleteTest cleanup, clearAll, and Drive runtime clientId', () => {
+  const mem = new Map();
+  global.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: k => mem.delete(k)
+  };
+  global.sessionStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {}
+  };
+  global.document = { getElementById: () => null };
+  try {
+    S.setScope(null);
+    const oldRec = S.saveTest({ ptId: '', ptName: 'Rajesh Kumar', testDate: '2026-01-05', measured: { r5: 5.0 } });
+    const newRec = S.saveTest({ ptId: 'UH-42', ptName: 'Rajesh Kumar', testDate: '2026-12-01', measured: { r5: 4.1 } });
+    const matches = S.listMatchingPatient('UH-42', 'Rajesh Kumar');
+    assert.equal(matches.length, 2);
+    assert.ok(matches.some(m => m.id === oldRec.id && m._matchedByName));
+    S.deleteTest('', 'Rajesh Kumar', oldRec.id);
+    assert.equal(S.listForPatient('', 'Rajesh Kumar').length, 0);
+    assert.equal(S.listAllTests().length, 1);
+    assert.equal(S.listAllTests()[0].record.id, newRec.id);
+    S.clearAll();
+    assert.equal(S.listAllTests().length, 0);
+
+    const D = require('../drive-sync.js');
+    assert.equal(D.isConfigured(), false);
+    D.setClientId('12345-abc.apps.googleusercontent.com');
+    assert.equal(D.isConfigured(), true);
+    assert.equal(D.getClientId(), '12345-abc.apps.googleusercontent.com');
+    D.setClientId('');
+    assert.equal(D.isConfigured(), false);
+  } finally {
+    delete global.localStorage;
+    delete global.sessionStorage;
+    delete global.document;
+  }
+});

@@ -162,6 +162,8 @@
     return FOTCLIN.smokingExposure(status, types, quitYear);
   }
 
+  let activeRecordId = null;
+
   function buildSnapshot() {
     syncHeightToCm();
     const r = typeof evaluate === 'function' ? evaluate() : null;
@@ -169,7 +171,10 @@
     // 2.1: FOT values are SAVED in cmH2O.s/L (whatever unit was typed) so visit-to-visit comparison stays valid;
     // the unit that was typed and the raw values are kept alongside.
     const mc = r.measuredCm || {};
-    const measured = { r5: mc.r5 ?? num('r5'), rhi: mc.rhi ?? num('rhi'), x5: mc.x5 ?? num('x5'), ax: mc.ax ?? num('ax'), fres: num('fres'),
+    const measured = { r5: mc.r5 ?? num('r5'), rhi: mc.rhi ?? num('rhi'),
+      r5_19: (mc.r5 != null && mc.rhi != null) ? (mc.r5 - mc.rhi) : null,
+      x5: mc.x5 ?? num('x5'), ax: mc.ax ?? num('ax'), fres: num('fres'),
+      x5insp: mc.x5insp ?? num('x5insp'), x5exp: mc.x5exp ?? num('x5exp'), covR5: num('covR5'),
       r5post: mc.r5post ?? num('r5post'), x5post: mc.x5post ?? num('x5post'), axpost: mc.axpost ?? num('axpost'),
       fev1: num('fev1'), fvc: num('fvc'), fef2575: num('fef2575'), pef: num('pef'),
       fev1post: num('fev1post'), fvcpost: num('fvcpost'), fef2575post: num('fef2575post'), pefpost: num('pefpost') };
@@ -177,17 +182,20 @@
     const z = {};
     if (r.spiro && r.spiro.pre) { z.fev1 = r.spiro.pre.z.fev1; z.fvc = r.spiro.pre.z.fvc; z.fev1fvc = r.spiro.pre.z.ratio; }
     r.rows.forEach(row => {
-      const key = row.name.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (row.name === 'R5') z.r5 = row.z;
       else if (row.name.startsWith('R19') || row.name.startsWith('R20')) z.rhi = row.z;
+      else if (row.name.startsWith('R5-')) z.r5_19 = row.z;
       else if (row.name === 'X5') z.x5 = row.z;
       else if (row.name === 'AX') z.ax = row.z;
       else if (row.name === 'Fres') z.fres = row.z;
     });
     return {
+      id: activeRecordId || undefined,
       ptId: $('ptId').value.trim(),
       ptName: $('ptName').value.trim(),
       testDate: $('testDate').value,
+      refDoc: $('refDoc') ? $('refDoc').value.trim() : '',
+      remarks: $('remarks') ? $('remarks').value.trim() : '',
       age: r.age, sex: r.sex, height: r.height, weight: r.weight,
       heightFtIn: r.heightFtIn,
       bmi: r.bmiInfo,
@@ -196,6 +204,7 @@
       ped: r.ped, devId: r.devId, eth: r.eth,
       measured, z, measuredUnit: 'cmh2o', enteredUnit: r.unitId || 'cmh2o', entered: r.measuredRaw || null,
       rows: r.rows.map(x => ({ name: x.name, meas: x.meas, pred: x.pred, z: x.z, interp: x.interp })),
+      efl: r.efl || null, qc: r.qc || null, fotSummary: r.fotSummary || null,
       refShort: r.refShort, deviceLabel: r.deviceLabel,
       spiro: r.spiro ? { pattern: r.spiro.pattern, patternKey: r.spiro.patternKey, severity: r.spiro.severity, bdrPositive: !!r.spiro.bdrPositive,
         gold: r.spiro.gold ? { below: r.spiro.gold.below, grade: r.spiro.gold.grade } : null, lines: r.spiro.lines, ref: 'GLI Global 2022; ATS/ERS 2022' } : null
@@ -204,19 +213,25 @@
 
   function saveCurrentTest() {
     const snap = buildSnapshot();
-    if (!snap) { $('saveMsg').textContent = 'Enter age, height and weight (and preferably measured values) before saving.'; return; }
+    if (!snap) { $('saveMsg').textContent = 'Enter age and height (and preferably measured values) before saving.'; return; }
     if (!snap.ptId && !snap.ptName) {
       $('saveMsg').textContent = 'Enter Patient ID or name so the test can be filed under a patient key.';
       return;
     }
-    const saved = FOTSTORE.saveTest(snap);
-    $('saveMsg').textContent = `Saved for “${FOTSTORE.patientKey(snap.ptId, snap.ptName)}” on ${snap.testDate || 'no date'}. Local first.`;
-    refreshCompareSelect();
-    if (window.fotDesktop && window.FOTDESKTOP_UI) {
-      // Desktop: skip browser OAuth; write JSON (+ PDF) to Reports folder
-      Promise.resolve(buildPdfBase64ForDesktop()).then(b64 => FOTDESKTOP_UI.persistToFolder(saved, b64));
-    } else if (window.FOTDRIVE) {
-      FOTDRIVE.onSaveHook();
+    try {
+      const saved = FOTSTORE.saveTest(snap);
+      activeRecordId = saved.id;
+      $('saveMsg').textContent = `Saved for “${FOTSTORE.patientKey(snap.ptId, snap.ptName)}” on ${snap.testDate || 'no date'}. Local first.`;
+      refreshCompareSelect();
+      renderSavedTestsPanel();
+      if (window.fotDesktop && window.FOTDESKTOP_UI) {
+        // Desktop: skip browser OAuth; write JSON (+ PDF) to Reports folder
+        Promise.resolve(buildPdfBase64ForDesktop()).then(b64 => FOTDESKTOP_UI.persistToFolder(saved, b64));
+      } else if (window.FOTDRIVE) {
+        FOTDRIVE.onSaveHook();
+      }
+    } catch (e) {
+      $('saveMsg').textContent = 'Save failed: ' + (e.message || e);
     }
   }
 
@@ -293,6 +308,7 @@
         const m = FOTSTORE.importJSON(String(reader.result));
         $('saveMsg').textContent = 'Import complete' + (m && m.conflictCount ? ` (${m.conflictCount} conflict(s) kept both)` : '') + '.';
         refreshCompareSelect();
+        renderSavedTestsPanel();
         if (window.FOTDRIVE) FOTDRIVE.onSaveHook();
       } catch (e) {
         $('saveMsg').textContent = 'Import failed: ' + e.message;
@@ -302,11 +318,184 @@
     ev.target.value = '';
   }
 
+  function newPatientForm() {
+    activeRecordId = null;
+    ['ptName', 'ptId', 'refDoc', 'device', 'age', 'height', 'heightFt', 'heightIn', 'weight',
+      'r5', 'rhi', 'x5', 'ax', 'fres', 'x5insp', 'x5exp', 'covR5', 'r5post', 'x5post', 'axpost',
+      'fev1', 'fvc', 'fef2575', 'pef', 'fev1post', 'fvcpost', 'fef2575post', 'pefpost', 'remarks', 'quitYear'].forEach(id => {
+      const el = $(id);
+      if (el) el.value = '';
+    });
+    if ($('sex')) $('sex').value = 'male';
+    if ($('smokeStatus')) $('smokeStatus').value = 'never';
+    document.querySelectorAll('#smokeTypeChecks input[type=checkbox]').forEach(c => { c.checked = false; });
+    const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    if ($('testDate')) $('testDate').value = d.toISOString().slice(0, 10);
+    if ($('compareOut')) $('compareOut').innerHTML = '';
+    if ($('cmpPdfBtn')) $('cmpPdfBtn').disabled = true;
+    lastCompare = null;
+    onSmokeChange();
+    if (typeof calculate === 'function') calculate();
+    if (typeof updatePdfBtn === 'function') updatePdfBtn();
+    if ($('saveMsg')) $('saveMsg').textContent = 'Form cleared for a new patient.';
+  }
+
+  function loadRecordIntoForm(rec) {
+    if (!rec) return;
+    newPatientForm();
+    activeRecordId = rec.id || null;
+    const setVal = (id, v) => { if ($(id) && v != null) $(id).value = v; };
+    setVal('ptName', rec.ptName || '');
+    setVal('ptId', rec.ptId || '');
+    if (rec.testDate) setVal('testDate', rec.testDate);
+    setVal('refDoc', rec.refDoc || '');
+    setVal('device', rec.device || '');
+    setVal('age', rec.age);
+    if (rec.sex) setVal('sex', rec.sex);
+    setVal('height', rec.height);
+    onHeightCmInput();
+    setVal('weight', rec.weight);
+    if (rec.ped && rec.devId && $('pedDevice')) $('pedDevice').value = rec.devId;
+    else if (!rec.ped && rec.devId && $('adultDevice')) $('adultDevice').value = rec.devId;
+    if (rec.eth && $('ethnicity')) $('ethnicity').value = rec.eth;
+    const uid = typeof fotUnit === 'function' ? fotUnit() : 'cmh2o';
+    const mc = rec.measured || {};
+    const toDisplay = v => (v == null ? '' : Number(FOTUNITS.fromCm(v, uid).toFixed(FOTUNITS.dp(uid))));
+    setVal('r5', toDisplay(mc.r5));
+    setVal('rhi', toDisplay(mc.rhi));
+    setVal('x5', toDisplay(mc.x5));
+    setVal('ax', toDisplay(mc.ax));
+    setVal('fres', mc.fres != null ? mc.fres : '');
+    setVal('x5insp', toDisplay(mc.x5insp));
+    setVal('x5exp', toDisplay(mc.x5exp));
+    setVal('covR5', mc.covR5 != null ? mc.covR5 : '');
+    setVal('r5post', toDisplay(mc.r5post));
+    setVal('x5post', toDisplay(mc.x5post));
+    setVal('axpost', toDisplay(mc.axpost));
+    setVal('fev1', mc.fev1 != null ? mc.fev1 : '');
+    setVal('fvc', mc.fvc != null ? mc.fvc : '');
+    setVal('fef2575', mc.fef2575 != null ? mc.fef2575 : '');
+    setVal('pef', mc.pef != null ? mc.pef : '');
+    setVal('fev1post', mc.fev1post != null ? mc.fev1post : '');
+    setVal('fvcpost', mc.fvcpost != null ? mc.fvcpost : '');
+    setVal('fef2575post', mc.fef2575post != null ? mc.fef2575post : '');
+    setVal('pefpost', mc.pefpost != null ? mc.pefpost : '');
+    setVal('remarks', rec.remarks || '');
+    if (rec.smoke && rec.smoke.status && $('smokeStatus')) {
+      $('smokeStatus').value = rec.smoke.status;
+      if (rec.smoke.quitYear && $('quitYear')) $('quitYear').value = rec.smoke.quitYear;
+      onSmokeChange();
+    }
+    if (typeof calculate === 'function') calculate();
+    if (typeof updatePdfBtn === 'function') updatePdfBtn();
+    if ($('saveMsg')) $('saveMsg').textContent = `Loaded saved test (${rec.testDate || 'no date'}). Saving updates this record.`;
+  }
+
+  function clearAllSavedTests() {
+    const all = FOTSTORE.listAllTests ? FOTSTORE.listAllTests() : [];
+    if (!all.length) return;
+    if (!confirm(`Delete all ${all.length} saved test(s) stored in this browser? Export a JSON backup first if you need to keep them.`)) return;
+    if (FOTSTORE.clearAll) FOTSTORE.clearAll();
+    else FOTSTORE.replaceAll({});
+    activeRecordId = null;
+    if ($('compareOut')) $('compareOut').innerHTML = '';
+    if ($('cmpPdfBtn')) $('cmpPdfBtn').disabled = true;
+    lastCompare = null;
+    refreshCompareSelect();
+    renderSavedTestsPanel();
+    if ($('saveMsg')) $('saveMsg').textContent = 'All saved tests cleared from browser storage.';
+  }
+
+  function renderSavedTestsPanel() {
+    const wrap = $('savedTestsWrap');
+    const panel = $('savedTestsPanel');
+    const cnt = $('savedTestsCount');
+    if (!wrap || !panel) return;
+    const all = FOTSTORE.listAllTests ? FOTSTORE.listAllTests() : [];
+    if (cnt) cnt.textContent = String(all.length);
+    if (!all.length) {
+      wrap.style.display = 'none';
+      panel.innerHTML = '';
+      return;
+    }
+    wrap.style.display = 'block';
+    const q = ($('savedSearch') && $('savedSearch').value || '').trim().toLowerCase();
+    const filtered = q ? all.filter(({ record }) => {
+      const hay = [record.ptName, record.ptId, record.testDate, record.refShort, record.deviceLabel, record.devId].join(' ').toLowerCase();
+      return hay.includes(q);
+    }) : all;
+    panel.innerHTML = '';
+    if (!filtered.length) {
+      panel.innerHTML = '<p class="muted" style="margin:6px;">No saved tests match your search.</p>';
+      return;
+    }
+    const uid = typeof fotUnit === 'function' ? fotUnit() : 'cmh2o';
+    filtered.slice(0, 50).forEach(({ patientKey, record }) => {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.style.alignItems = 'center';
+      const mc = record.measured || {};
+      const snippets = [];
+      if (mc.r5 != null) snippets.push('R5 ' + FOTUNITS.fromCm(mc.r5, uid).toFixed(FOTUNITS.dp(uid)));
+      if (mc.x5 != null) snippets.push('X5 ' + FOTUNITS.fromCm(mc.x5, uid).toFixed(FOTUNITS.dp(uid)));
+      if (mc.fev1 != null) snippets.push('FEV1 ' + Number(mc.fev1).toFixed(2) + 'L');
+      if (mc.fvc != null) snippets.push('FVC ' + Number(mc.fvc).toFixed(2) + 'L');
+      const left = document.createElement('span');
+      left.className = 'k';
+      left.textContent = `${record.testDate || '?'} · ${record.ptName || record.ptId || 'Patient'}${record.ptId && record.ptName ? ' (' + record.ptId + ')' : ''} — ${record.refShort || record.devId || ''}${snippets.length ? ' [' + snippets.join(', ') + ']' : ''}`;
+      const btns = document.createElement('span');
+      btns.style.display = 'flex';
+      btns.style.gap = '6px';
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button'; loadBtn.className = 'secondary';
+      loadBtn.style.cssText = 'padding:4px 8px;font-size:12px;';
+      loadBtn.textContent = 'Load';
+      loadBtn.onclick = () => loadRecordIntoForm(record);
+      const cmpBtn = document.createElement('button');
+      cmpBtn.type = 'button'; cmpBtn.className = 'secondary';
+      cmpBtn.style.cssText = 'padding:4px 8px;font-size:12px;';
+      cmpBtn.textContent = 'Compare';
+      cmpBtn.onclick = () => {
+        if ($('prevTestSelect')) {
+          let opt = Array.from($('prevTestSelect').options).find(o => o.value === record.id);
+          if (!opt) {
+            opt = document.createElement('option');
+            opt.value = record.id;
+            opt.textContent = `${record.testDate || '?'} — ${record.ptName || record.ptId || ''}`;
+            $('prevTestSelect').appendChild(opt);
+            if ($('compareWrap')) $('compareWrap').style.display = 'block';
+          }
+          $('prevTestSelect').value = record.id;
+          runComparison(record);
+        }
+      };
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button'; delBtn.className = 'danger';
+      delBtn.style.cssText = 'padding:4px 8px;font-size:12px;';
+      delBtn.textContent = 'Delete';
+      delBtn.onclick = () => {
+        if (!confirm(`Delete saved test from ${record.testDate || '?'} for ${record.ptName || record.ptId || 'patient'}?`)) return;
+        FOTSTORE.deleteTest(record.ptId, record.ptName, record.id, patientKey);
+        if (activeRecordId === record.id) activeRecordId = null;
+        refreshCompareSelect();
+        renderSavedTestsPanel();
+      };
+      btns.appendChild(loadBtn);
+      btns.appendChild(cmpBtn);
+      btns.appendChild(delBtn);
+      row.appendChild(left);
+      row.appendChild(btns);
+      panel.appendChild(row);
+    });
+  }
+
   function refreshCompareSelect() {
     const wrap = $('compareWrap');
     const sel = $('prevTestSelect');
     if (!wrap || !sel) return;
-    const list = FOTSTORE.listForPatient($('ptId').value, $('ptName').value);
+    const list = FOTSTORE.listMatchingPatient
+      ? FOTSTORE.listMatchingPatient($('ptId').value, $('ptName').value)
+      : FOTSTORE.listForPatient($('ptId').value, $('ptName').value);
     sel.innerHTML = '';
     if (!list.length) {
       wrap.style.display = 'none';
@@ -317,27 +506,32 @@
       const opt = document.createElement('option');
       opt.value = t.id;
       const n = (t.rows && t.rows.length) ? t.rows.length + ' params' : 'saved';
-      opt.textContent = `${t.testDate || '?'} — ${t.deviceLabel || t.devId || ''} (${n}) [${t.id}]`;
+      opt.textContent = `${t.testDate || '?'} — ${t.deviceLabel || t.devId || ''} (${n})${t._matchedByName ? ' [matched by name]' : ''} [${t.id}]`;
       sel.appendChild(opt);
     });
   }
 
   let lastCompare = null;
 
-  function runComparison() {
+  function runComparison(explicitPrev) {
     const snap = buildSnapshot();
     if (!snap) { $('compareOut').innerHTML = '<p class="muted">Enter current patient data first.</p>'; return; }
-    const list = FOTSTORE.listForPatient(snap.ptId, snap.ptName);
+    const list = FOTSTORE.listMatchingPatient
+      ? FOTSTORE.listMatchingPatient(snap.ptId, snap.ptName)
+      : FOTSTORE.listForPatient(snap.ptId, snap.ptName);
     const id = $('prevTestSelect').value;
-    const prev = list.find(t => t.id === id);
+    const prev = explicitPrev || list.find(t => t.id === id);
     if (!prev) { $('compareOut').innerHTML = '<p class="muted">Select a previous test.</p>'; return; }
     const cmp = FOTSTORE.compare(prev, snap);
     lastCompare = { prev, curr: snap, cmp };
     $('cmpPdfBtn').disabled = false;
     const f2 = v => (v === null || v === undefined || isNaN(v)) ? '-' : Number(v).toFixed(2);
     const uid = typeof fotUnit === 'function' ? fotUnit() : 'cmh2o', U = FOTUNITS.get(uid);
-    const cv = (p, v) => (/^(r5|rhi|x5|ax)$/.test(p) && v != null ? FOTUNITS.fromCm(v, uid).toFixed(FOTUNITS.dp(uid)) : f2(v));
+    const cv = (p, v) => (/^(r5|rhi|r5_19|x5|ax)$/.test(p) && v != null ? FOTUNITS.fromCm(v, uid).toFixed(FOTUNITS.dp(uid)) : f2(v));
     let html = `<p class="muted" style="margin:0 0 4px;">R and X in ${U.name}, AX in ${U.ax} (saved tests are stored in cmH₂O·s/L and converted).</p><h3 style="margin:0 0 8px;font-size:14px;">Comparison: ${esc(prev.testDate || '?')} → ${esc(snap.testDate || 'current')}</h3>`;
+    if (cmp.warnings && cmp.warnings.length) {
+      html += `<p class="pill abnormal" style="display:block;border-radius:8px;margin-bottom:8px;">${esc(cmp.warnings.join(' '))}</p>`;
+    }
     html += `<p class="muted">${esc(cmp.note)}</p>`;
     html += `<table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr>
       <th style="text-align:left;border-bottom:1px solid #cbd5e1;padding:4px;">Param</th>
@@ -348,7 +542,7 @@
       <th style="text-align:right;border-bottom:1px solid #cbd5e1;padding:4px;">Curr z</th>
       <th style="text-align:right;border-bottom:1px solid #cbd5e1;padding:4px;">Δz</th>
     </tr></thead><tbody>`;
-    const labels = { r5: 'R5', rhi: 'R19/R20', x5: 'X5', ax: 'AX', fres: 'Fres', fev1: 'FEV1 (L)', fvc: 'FVC (L)', fev1fvc: 'FEV1/FVC' };
+    const labels = { r5: 'R5', rhi: 'R19/R20', r5_19: 'R5-R19/R20', x5: 'X5', ax: 'AX', fres: 'Fres', fev1: 'FEV1 (L)', fvc: 'FVC (L)', fev1fvc: 'FEV1/FVC' };
     cmp.rows.forEach(row => {
       html += `<tr>
         <td style="padding:4px;">${labels[row.param] || row.param}</td>
@@ -361,6 +555,9 @@
       </tr>`;
     });
     html += '</tbody></table>';
+    if (typeof FOTCHARTS !== 'undefined' && FOTCHARTS.renderComparisonSvg) {
+      html += FOTCHARTS.renderComparisonSvg(cmp);
+    }
     $('compareOut').innerHTML = html;
   }
 
@@ -371,6 +568,7 @@
   function downloadComparisonPDF() {
     if (!lastCompare) { alert('Run a comparison first.'); return; }
     if (!window.jspdf || !window.jspdf.jsPDF) { alert('PDF library not loaded.'); return; }
+    if (window.FOTDESKTOP_UI && FOTDESKTOP_UI.licenceBlocksUse && FOTDESKTOP_UI.licenceBlocksUse()) return;
     const { prev, curr, cmp } = lastCompare;
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -383,27 +581,27 @@
     doc.setFont('helvetica', 'normal'); doc.setFontSize(11);
     doc.text(($('rptHeader').value.trim() || 'Dr Abhishek Singh, Pulmonologist'), M, 20);
     doc.setTextColor(0);
-    const body = [
-      ['Patient', (curr.ptName || '-') + ' / ' + (curr.ptId || '-')],
-      ['Previous date', prev.testDate || '-', 'Current date', curr.testDate || '-'],
-      ['Height', (curr.height || '-') + ' cm', 'Weight', (curr.weight || '-') + ' kg'],
-      ['BMI', curr.bmi ? (curr.bmi.value + ' Asian:' + curr.bmi.asian) : '-']
-    ];
     doc.autoTable({
       startY: 32, theme: 'plain', margin: { left: M, right: M },
       body: [
         ['Patient', (curr.ptName || '-') + ' / ID ' + (curr.ptId || '-')],
         ['Previous test', String(prev.testDate || '-'), 'Current test', String(curr.testDate || '-')],
-        ['Height / Weight', `${curr.height} cm / ${curr.weight} kg`, 'BMI', curr.bmi ? `${curr.bmi.value} (${curr.bmi.asian})` : '-']
+        ['Height / Weight', `${curr.height} cm / ${curr.weight ? curr.weight + ' kg' : '-'}`, 'BMI', curr.bmi ? `${curr.bmi.value} (${curr.bmi.asian})` : '-']
       ],
       styles: { fontSize: 10, cellPadding: 1.4 },
       columnStyles: { 0: { fontStyle: 'bold', cellWidth: 36 }, 2: { fontStyle: 'bold', cellWidth: 36 } }
     });
     let y = doc.lastAutoTable.finalY + 6;
-    const labels = { r5: 'R5', rhi: 'R19/R20', x5: 'X5', ax: 'AX', fres: 'Fres', fev1: 'FEV1 (L)', fvc: 'FVC (L)', fev1fvc: 'FEV1/FVC' };
+    if (cmp.warnings && cmp.warnings.length) {
+      doc.setTextColor(185, 28, 28); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+      const wl = doc.splitTextToSize('WARNING: ' + cmp.warnings.join(' '), W - 2 * M);
+      doc.text(wl, M, y); y += wl.length * 4 + 3;
+      doc.setTextColor(0);
+    }
+    const labels = { r5: 'R5', rhi: 'R19/R20', r5_19: 'R5-R19/R20', x5: 'X5', ax: 'AX', fres: 'Fres', fev1: 'FEV1 (L)', fvc: 'FVC (L)', fev1fvc: 'FEV1/FVC' };
     const uidP = typeof fotUnit === 'function' ? fotUnit() : 'cmh2o', UP = FOTUNITS.get(uidP);
-    const cvP = (p, v) => (/^(r5|rhi|x5|ax)$/.test(p) && v != null ? FOTUNITS.fromCm(v, uidP).toFixed(FOTUNITS.dp(uidP)) : f2(v));
-    const unitTxt = { r5: UP.ascii, rhi: UP.ascii, x5: UP.ascii, ax: UP.axAscii, fres: 'Hz' };
+    const cvP = (p, v) => (/^(r5|rhi|r5_19|x5|ax)$/.test(p) && v != null ? FOTUNITS.fromCm(v, uidP).toFixed(FOTUNITS.dp(uidP)) : f2(v));
+    const unitTxt = { r5: UP.ascii, rhi: UP.ascii, r5_19: UP.ascii, x5: UP.ascii, ax: UP.axAscii, fres: 'Hz' };
     const rows = cmp.rows.map(r => [
       (labels[r.param] || r.param) + (unitTxt[r.param] ? ' (' + unitTxt[r.param] + ')' : ''),
       cvP(r.param, r.prev), cvP(r.param, r.curr),
@@ -444,7 +642,8 @@
     syncHeightToCm, onHeightUnitChange, onHeightCmInput, onHeightFtInput,
     updateHeightBothLabel, getBmiInfo, updateBmiField,
     onSmokeChange, updateSmokeSummary, getSmokeExposure,
-    buildSnapshot, saveCurrentTest, exportTests, importTests, buildPdfBase64ForDesktop,
+    buildSnapshot, saveCurrentTest, newPatientForm, loadRecordIntoForm, renderSavedTestsPanel, clearAllSavedTests,
+    exportTests, importTests, buildPdfBase64ForDesktop,
     refreshCompareSelect, runComparison, downloadComparisonPDF
   });
 })(typeof globalThis !== 'undefined' ? globalThis : window);

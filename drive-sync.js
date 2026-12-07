@@ -8,6 +8,8 @@
   const PENDING_KEY = 'fotCalc.drivePendingSync';
   const TOKEN_KEY = 'fotCalc.driveToken';
   const EMAIL_KEY = 'fotCalc.driveEmail';
+  const CLIENT_ID_KEY = 'fotCalc.googleClientId';
+  const LAST_SYNC_KEY = 'fotCalc.driveLastSync';
 
   let tokenClient = null;
   let accessToken = null;
@@ -16,7 +18,20 @@
   let statusEl = null;
 
   function cfg() { return root.FOT_CONFIG || {}; }
-  function clientId() { return (cfg().GOOGLE_CLIENT_ID || '').trim(); }
+  function builtInClientId() { return (cfg().GOOGLE_CLIENT_ID || '').trim(); }
+  function savedClientId() { try { return (localStorage.getItem(CLIENT_ID_KEY) || '').trim(); } catch (e) { return ''; } }
+  function clientId() { return builtInClientId() || savedClientId(); }
+  function setClientId(id) {
+    const clean = String(id || '').trim();
+    try {
+      if (clean) localStorage.setItem(CLIENT_ID_KEY, clean);
+      else localStorage.removeItem(CLIENT_ID_KEY);
+    } catch (e) { /* ignore */ }
+    tokenClient = null;
+    clearToken();
+    updateUi();
+    return clean;
+  }
   function scope() { return cfg().DRIVE_SCOPE || 'https://www.googleapis.com/auth/drive.file'; }
   function fileName() { return cfg().DRIVE_FILE_NAME || 'fot-calculator-sync.json'; }
   function isConfigured() { return !!clientId(); }
@@ -38,15 +53,18 @@
     if (!isConfigured()) {
       wrap.classList.add('not-configured');
       if (cfgNote) cfgNote.style.display = 'block';
-      if (signBtn) signBtn.disabled = true;
+      if (signBtn) { signBtn.disabled = true; signBtn.textContent = 'Sign in with Google'; }
       if (syncBtn) syncBtn.disabled = true;
       if (signOutBtn) signOutBtn.disabled = true;
-      setStatus('Google Drive sync: not configured yet (OAuth client ID missing).', 'warn');
+      setStatus('Google Drive sync: paste a Google OAuth Web Client ID below (or set it in config.js) to enable.', 'warn');
       return;
     }
+    wrap.classList.remove('not-configured');
     if (cfgNote) cfgNote.style.display = 'none';
     const signed = !!accessToken && Date.now() < tokenExpiresAt;
     const email = localStorage.getItem(EMAIL_KEY) || '';
+    const lastSync = localStorage.getItem(LAST_SYNC_KEY) || '';
+    const lastStr = lastSync ? (' Last synced: ' + new Date(lastSync).toLocaleString()) : '';
     if (signBtn) {
       signBtn.disabled = false;
       signBtn.textContent = signed ? ('Signed in' + (email ? ': ' + email : '')) : 'Sign in with Google';
@@ -54,8 +72,9 @@
     if (syncBtn) syncBtn.disabled = !signed || syncing;
     if (signOutBtn) signOutBtn.disabled = !signed;
     const pending = localStorage.getItem(PENDING_KEY) === '1';
-    if (signed && pending) setStatus('Signed in. Pending changes will sync…', 'info');
-    else if (signed) setStatus('Signed in. Sync uses your Google Drive only (drive.file).', 'ok');
+    if (signed && pending) setStatus('Signed in. Pending changes will sync…' + lastStr, 'info');
+    else if (signed) setStatus('Signed in. Sync uses your Google Drive only (drive.file).' + lastStr, 'ok');
+    else if (lastStr) setStatus('Signed out.' + lastStr, 'info');
   }
 
   function loadCachedToken() {
@@ -172,7 +191,8 @@
       }
       localStorage.removeItem(FILE_ID_KEY);
     }
-    const q = encodeURIComponent("name='" + fileName() + "' and trashed=false");
+    const safeQName = fileName().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const q = encodeURIComponent("name='" + safeQName + "' and trashed=false");
     const list = await driveFetch('files?q=' + q + '&spaces=drive&fields=files(id,name)&pageSize=5');
     if (!list.ok) throw new Error('Drive list failed: ' + list.status);
     const lj = await list.json();
@@ -205,14 +225,21 @@
     return cj.id;
   }
 
+  async function getFileMeta(fileId) {
+    const res = await driveFetch('files/' + encodeURIComponent(fileId) + '?fields=id,modifiedTime,headRevisionId');
+    if (!res.ok) return null;
+    return res.json();
+  }
+
   async function downloadRemote(fileId) {
+    const meta = await getFileMeta(fileId);
     const res = await driveFetch('files/' + encodeURIComponent(fileId) + '?alt=media');
-    if (res.status === 404) return { data: {} };
+    if (res.status === 404) return { data: {}, modifiedTime: meta && meta.modifiedTime };
     if (!res.ok) throw new Error('Drive download failed: ' + res.status);
     const text = await res.text();
-    if (!text || !text.trim()) return { data: {} };
+    if (!text || !text.trim()) return { data: {}, modifiedTime: meta && meta.modifiedTime };
     const parsed = JSON.parse(text);
-    return { data: parsed.data || parsed, raw: parsed };
+    return { data: parsed.data || parsed, raw: parsed, modifiedTime: meta && meta.modifiedTime };
   }
 
   async function uploadContent(fileId, payload) {
@@ -256,10 +283,17 @@
       await getToken();
       await fetchEmail();
       const fileId = await findOrCreateFile();
-      const remote = await downloadRemote(fileId);
+      let remote = await downloadRemote(fileId);
       const local = root.FOTSTORE.loadAll();
-      const merged = root.FOTSTORE.mergeStores(local, remote.data || {});
+      let merged = root.FOTSTORE.mergeStores(local, remote.data || {});
       root.FOTSTORE.replaceAll(merged.data);
+      // Re-check remote modifiedTime before upload to avoid overwriting a concurrent sync from another device
+      const latestMeta = await getFileMeta(fileId);
+      if (remote.modifiedTime && latestMeta && latestMeta.modifiedTime && latestMeta.modifiedTime !== remote.modifiedTime) {
+        remote = await downloadRemote(fileId);
+        merged = root.FOTSTORE.mergeStores(root.FOTSTORE.loadAll(), remote.data || {});
+        root.FOTSTORE.replaceAll(merged.data);
+      }
       const payload = {
         format: 'fot-calc-backup',
         version: 2,
@@ -269,11 +303,13 @@
       };
       await uploadContent(fileId, payload);
       clearPending();
+      try { localStorage.setItem(LAST_SYNC_KEY, new Date().toISOString()); } catch (e) { /* ignore */ }
       const msg = 'Synced with Google Drive' +
         (merged.conflictCount ? ' (' + merged.conflictCount + ' conflict(s) kept both versions)' : '') +
         '.';
       setStatus(msg, 'ok');
       if (typeof root.refreshCompareSelect === 'function') root.refreshCompareSelect();
+      if (typeof root.renderSavedTestsPanel === 'function') root.renderSavedTestsPanel();
       return { ok: true, conflictCount: merged.conflictCount };
     } catch (e) {
       markPending();
@@ -332,7 +368,8 @@
   }
 
   const api = {
-    isConfigured, signIn, signOut, syncNow, onSaveHook, init, updateUi, markPending,
+    isConfigured, getClientId: clientId, setClientId, hasBuiltInClientId: () => !!builtInClientId(),
+    signIn, signOut, syncNow, onSaveHook, init, updateUi, markPending,
     // exposed for tests
     _mergeViaStore: (a, b) => root.FOTSTORE.mergeStores(a, b)
   };

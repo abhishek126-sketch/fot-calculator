@@ -180,6 +180,134 @@
     }
   };
 
-  const api = { DEVICES, ADULT, ADULT_DEVICES, K, Z_CUT, interpretZ, rangeWarnings, rangeCautions, unitWarnings };
+  /**
+   * Evaluate FOT bronchodilator response (King et al. ERJ 2020):
+   * R5 decrease >= 40%, X5 increase >= 50% (of |baseline|), AX decrease >= 80%.
+   * Flags near-zero/non-negative baseline X5 (< 0.5 cmH2O.s/L magnitude or >= 0) where % change is unstable.
+   */
+  function evaluateBDR(preRaw, postRaw, preCm, postCm) {
+    const out = [];
+    if (preRaw.r5 != null && postRaw.r5post != null && preRaw.r5 !== 0) {
+      const c = (postRaw.r5post - preRaw.r5) / preRaw.r5 * 100;
+      out.push({ param: 'R5', pre: preRaw.r5, post: postRaw.r5post, pct: c, rule: 'Decrease >= 40%', positive: c <= -40, caution: null });
+    }
+    if (preRaw.x5 != null && postRaw.x5post != null && preRaw.x5 !== 0) {
+      const c = (postRaw.x5post - preRaw.x5) / Math.abs(preRaw.x5) * 100;
+      const xPreCm = preCm && preCm.x5 != null ? preCm.x5 : preRaw.x5;
+      const nearZero = Math.abs(xPreCm) < 0.5 || xPreCm >= 0;
+      const dCm = postCm && postCm.x5post != null && preCm && preCm.x5 != null ? (postCm.x5post - preCm.x5) : null;
+      out.push({
+        param: 'X5', pre: preRaw.x5, post: postRaw.x5post, pct: c, rule: 'Increase >= 50%',
+        positive: c >= 50,
+        caution: nearZero ? 'Baseline X5 is near zero or non-negative — relative % change in X5 can be inflated by small absolute shifts; correlate with absolute ΔX5 and R5/AX.' : null,
+        deltaCm: dCm
+      });
+    }
+    if (preRaw.ax != null && postRaw.axpost != null && preRaw.ax !== 0) {
+      const c = (postRaw.axpost - preRaw.ax) / preRaw.ax * 100;
+      out.push({ param: 'AX', pre: preRaw.ax, post: postRaw.axpost, pct: c, rule: 'Decrease >= 80%', positive: c <= -80, caution: null });
+    }
+    return out;
+  }
+
+  /**
+   * Within-breath tidal expiratory flow limitation (Dellaca et al. ERJ 2004; King et al. ERJ 2020):
+   * ΔX5 = X5_insp - X5_exp >= 2.8 cmH2O.s/L indicates tidal EFL.
+   */
+  function evaluateEFL(x5InspCm, x5ExpCm) {
+    if (x5InspCm == null || x5ExpCm == null || Number.isNaN(x5InspCm) || Number.isNaN(x5ExpCm)) return null;
+    const deltaCm = x5InspCm - x5ExpCm;
+    return { deltaCm, thresholdCm: 2.8, positive: deltaCm >= 2.8 };
+  }
+
+  /** ERS 2020 quality control: CoV of R5 < 10% adults / < 15% children (<18 y). */
+  function evaluateQC(covR5, age) {
+    if (covR5 == null || Number.isNaN(covR5)) return null;
+    const limit = age != null && age < 18 ? 15 : 10;
+    return { covR5, limit, acceptable: covR5 < limit };
+  }
+
+  /** Synthesize FOT pattern from z-scored rows and optional EFL / BDR. */
+  function summarizeFOT({ rows, bdr, efl, qc }) {
+    const refRows = (rows || []).filter(r => r.z != null && !Number.isNaN(r.z));
+    if (!refRows.length && !efl && !(bdr && bdr.length)) return null;
+    const byKey = {};
+    refRows.forEach(r => {
+      if (r.name === 'R5') byKey.r5 = r;
+      else if (/^R5-/.test(r.name)) byKey.rDiff = r;
+      else if (r.name === 'X5') byKey.x5 = r;
+      else if (r.name === 'AX') byKey.ax = r;
+      else if (r.name === 'Fres') byKey.fres = r;
+    });
+    const r5High = !!(byKey.r5 && byKey.r5.z > Z_CUT);
+    const rDiffHigh = !!(byKey.rDiff && byKey.rDiff.z > Z_CUT);
+    const x5Low = !!(byKey.x5 && byKey.x5.z < -Z_CUT);
+    const axHigh = !!(byKey.ax && byKey.ax.z > Z_CUT);
+    const fresHigh = !!(byKey.fres && byKey.fres.z > Z_CUT);
+    const periphAbn = rDiffHigh || x5Low || axHigh || fresHigh;
+    const abnormal = r5High || periphAbn || !!(efl && efl.positive);
+
+    let pattern = null;
+    if (refRows.length) {
+      if (!r5High && !periphAbn) {
+        pattern = 'Normal respiratory oscillometry (all referenced impedance indices within normal limits)';
+      } else if ((r5High || rDiffHigh) && (x5Low || axHigh || fresHigh)) {
+        pattern = 'Elevated resistance with abnormal reactance/frequency-dependence — consistent with peripheral (small) and/or total airway dysfunction';
+      } else if (r5High && rDiffHigh) {
+        pattern = 'Elevated total resistance (R5) with frequency dependence — consistent with small/peripheral airway heterogeneity';
+      } else if (r5High && !periphAbn) {
+        pattern = 'Elevated total resistance (R5) without abnormal R5–Rxx or X5 — favours proximal/central airway resistance (or upper airway contribution)';
+      } else if (rDiffHigh) {
+        pattern = 'Normal total R5 with elevated R5–Rxx — isolated frequency dependence suggesting mild peripheral airway heterogeneity';
+      } else {
+        pattern = 'Normal R5 with reduced X5 / elevated AX — altered respiratory compliance or peripheral airway closure (correlate with lung volumes and BMI)';
+      }
+    }
+    const bdrPos = (bdr || []).filter(b => b.positive).map(b => b.param);
+    return {
+      abnormal,
+      pattern,
+      bdrPositive: bdrPos.length > 0,
+      bdrParams: bdrPos,
+      efl,
+      qc
+    };
+  }
+
+  /** Cross-modality synthesis when both FOT and Spirometry are available. */
+  function correlateFOTAndSpirometry(fotSummary, spiro) {
+    if (!fotSummary || !fotSummary.pattern || !spiro || !spiro.patternKey || spiro.patternKey === 'incomplete') return null;
+    const spiroAbn = spiro.patternKey !== 'normal';
+    const fotAbn = !!fotSummary.abnormal;
+    if (!spiroAbn && fotAbn) {
+      return 'FOT–Spirometry correlation: Normal spirometry with abnormal oscillometry — consider early small-airway dysfunction or occult airway disease not yet captured by spirometry.';
+    }
+    if (spiroAbn && !fotAbn) {
+      return 'FOT–Spirometry correlation: Abnormal spirometry with normal referenced oscillometry — consider effort-dependent spirometry, parenchymal/volume effects, or unreferenced FOT indices.';
+    }
+    if (spiroAbn && fotAbn) {
+      return 'FOT–Spirometry correlation: Concordant abnormalities on both oscillometry and spirometry.';
+    }
+    return 'FOT–Spirometry correlation: Concordant normal oscillometry and spirometry.';
+  }
+
+  /** Eligible reference sets for a given age. */
+  function eligibleSets(age) {
+    if (age == null || Number.isNaN(age)) return [];
+    if (age < 18) {
+      return Object.keys(DEVICES).map(id => ({ id, source: 'ped', dev: DEVICES[id] }));
+    }
+    const list = Object.keys(ADULT_DEVICES).map(id => ({ id, source: 'adult', dev: ADULT_DEVICES[id] }));
+    if (age <= 19) {
+      list.push({ id: 'pulmoscan', source: 'ped', dev: DEVICES.pulmoscan });
+    }
+    return list;
+  }
+
+  const api = {
+    DEVICES, ADULT, ADULT_DEVICES, K, Z_CUT,
+    interpretZ, rangeWarnings, rangeCautions, unitWarnings,
+    evaluateBDR, evaluateEFL, evaluateQC, summarizeFOT, correlateFOTAndSpirometry, eligibleSets
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FOTEQ = api;
 })(this);

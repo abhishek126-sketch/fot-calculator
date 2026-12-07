@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; script-src 'self' 'unsafe-inline' https://accounts.google.com; connect-src 'self' https://www.googleapis.com https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src https://accounts.google.com;">
 <meta name="theme-color" content="#1e3a8a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="manifest.webmanifest">
@@ -37,6 +38,7 @@
   .pill { display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:800; }
   .normal { background:#d1fae5; color:var(--ok); }
   .abnormal { background:#fee2e2; color:var(--danger); }
+  .sig { background:#fef3c7; color:#92400e; }
   .caution { background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; font-weight:600; }
   .chk { display:flex; flex-wrap:wrap; gap:8px 14px; font-size:13px; font-weight:500; }
   .chk label { font-weight:500; display:flex; align-items:center; gap:6px; }
@@ -76,7 +78,10 @@
 <main>
 
   <div class="card no-print">
-    <h2>1. Patient & Measurement</h2>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+      <h2 style="margin:0;">1. Patient &amp; Measurement</h2>
+      <button type="button" class="secondary" style="padding:6px 12px;font-size:12.5px;" onclick="newPatientForm()">New patient / Clear form</button>
+    </div>
     <div class="grid" style="margin-bottom:12px;">
       <div class="full"><label>Report header</label><input type="text" id="rptHeader" oninput="saveHeader()"></div>
       <div><label>Patient name (optional)</label><input type="text" id="ptName" autocomplete="off"></div>
@@ -116,6 +121,7 @@
         <select id="adultDevice" onchange="calculate()">
           <option value="de_lungindia">Resmon Pro Full — De et al., Lung India 2020 (Indian adults; device-matched)</option>
           <option value="antlia">Antlia FOT (Icaltech, India) — uses De Lung India 2020 (approximate; not derived on Antlia)</option>
+          <option value="pulmoscan">PulmoScan — Aggarwal et al. 2023 (Indian, ages 9–19 y only)</option>
         </select>
         <p class="muted" id="adultDeviceRef" style="margin:6px 0 0;"></p>
         <div id="adultApproxWarn" class="note" style="display:none;margin:8px 0 0;background:#fff7ed;border-color:#fdba74;color:#9a3412;"></div>
@@ -188,18 +194,40 @@
       <input type="file" id="importFile" accept="application/json,.json" style="display:none" onchange="importTests(event)">
     </div>
     <div id="driveSyncWrap" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border,#e2e8f0);">
-      <label style="display:block;margin-bottom:6px;">Google Drive (cross-device)</label>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <label style="margin:0;">Google Drive (cross-device)</label>
+        <button type="button" class="secondary" style="padding:4px 10px;font-size:12px;" onclick="toggleDriveConfig()">OAuth Client ID Setup</button>
+      </div>
       <div class="actions">
         <button type="button" class="primary" id="driveSignInBtn" onclick="fotDriveSignIn()">Sign in with Google</button>
         <button type="button" class="secondary" id="driveSyncBtn" onclick="fotDriveSyncNow()" disabled>Sync now</button>
         <button type="button" class="secondary" id="driveSignOutBtn" onclick="fotDriveSignOut()" disabled>Sign out</button>
       </div>
       <p id="driveSyncStatus" class="muted" style="margin-top:6px;"></p>
+      <div id="driveSetupPanel" style="display:none;margin-top:8px;padding:10px;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;">
+        <label style="font-size:12.5px;">Google OAuth Web Client ID (saved in this browser)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <input type="text" id="driveClientIdInput" placeholder="123456789-xxxx.apps.googleusercontent.com" style="flex:1 1 260px;font-size:13px;padding:8px;">
+          <button type="button" class="primary" style="padding:8px 12px;font-size:13px;" onclick="saveDriveClientId()">Save Client ID</button>
+          <button type="button" class="secondary" style="padding:8px 12px;font-size:13px;" onclick="clearDriveClientId()">Clear</button>
+        </div>
+        <p class="muted" style="margin:6px 0 0;font-size:11px;">
+          In Google Cloud Console → APIs &amp; Services → Credentials, enable <strong>Google Drive API</strong> and create an <strong>OAuth 2.0 Web application Client ID</strong> with Authorized JavaScript origin <code id="driveOriginHint">https://abhishek126-sketch.github.io</code>. No client secret is used.
+        </p>
+      </div>
       <p id="driveConfigNote" class="muted" style="display:none;margin-top:4px;font-size:11px;">
-        OAuth client ID not set in <code>config.js</code>. Create a Google Cloud Web client (Drive API + Testing consent with your Gmail as test user; authorized JavaScript origin <code>https://abhishek126-sketch.github.io</code>), paste the client ID into <code>config.js</code>, redeploy. No client secret is used.
+        Click <strong>OAuth Client ID Setup</strong> above to paste your Web Client ID directly (or set <code>GOOGLE_CLIENT_ID</code> in <code>config.js</code>).
       </p>
     </div>
     <p id="saveMsg" class="muted"></p>
+    <div id="savedTestsWrap" style="margin-top:10px;display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <label style="margin:0;">Saved tests on this device (<span id="savedTestsCount">0</span>)</label>
+        <button type="button" class="danger" style="padding:4px 10px;font-size:12px;" onclick="clearAllSavedTests()">Clear all saved</button>
+      </div>
+      <input type="text" id="savedSearch" placeholder="Search by patient name, ID/UHID, date, or device..." oninput="renderSavedTestsPanel()" style="margin-bottom:6px;padding:8px;font-size:13px;">
+      <div id="savedTestsPanel" style="max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:6px;background:#f8fafc;"></div>
+    </div>
     <div id="compareWrap" style="margin-top:10px;display:none;">
       <label>Compare with a previous saved test for this patient</label>
       <select id="prevTestSelect"></select>
@@ -228,6 +256,12 @@
       <div><label id="x5Label">X5 (cmH₂O·s/L)</label><input type="number" id="x5" step="0.01" placeholder="e.g. -1.2" oninput="calculate()"></div>
       <div><label id="axLabel">AX (cmH₂O/L)</label><input type="number" id="ax" step="0.01" placeholder="e.g. 6.0" oninput="calculate()"></div>
       <div><label>Fres (Hz)</label><input type="number" id="fres" step="0.1" placeholder="e.g. 12.0" oninput="calculate()"></div>
+    </div>
+    <h3 style="font-size:13px;margin:16px 0 6px;color:var(--accent);">Within-breath EFL &amp; Quality Control (optional, ERS 2020)</h3>
+    <div class="grid3">
+      <div><label id="x5inspLabel">Inspiratory X5</label><input type="number" id="x5insp" step="0.01" placeholder="e.g. -0.8" oninput="calculate()"></div>
+      <div><label id="x5expLabel">Expiratory X5</label><input type="number" id="x5exp" step="0.01" placeholder="e.g. -3.8" oninput="calculate()"></div>
+      <div><label>CoV of R5 (%)</label><input type="number" id="covR5" step="0.1" min="0" placeholder="e.g. 6.5" oninput="calculate()"></div>
     </div>
     <h3 style="font-size:13px;margin:16px 0 6px;color:var(--accent);">Post-Bronchodilator (optional)</h3>
     <div class="grid3">
@@ -258,7 +292,13 @@
   </div>
 
   <div class="card no-print">
-    <label>Remarks / Interpretation (optional)</label>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap;">
+      <label style="margin:0;">Remarks / Interpretation (optional)</label>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <label style="margin:0;font-weight:500;font-size:12.5px;display:flex;align-items:center;gap:6px;"><input type="checkbox" id="includeSuggestionsPdf" checked> Include guideline suggestions in PDF</label>
+        <button type="button" class="secondary" id="copySuggestBtn" style="padding:6px 12px;font-size:12.5px;" onclick="copySuggestionsToRemarks()">Insert guideline suggestion</button>
+      </div>
+    </div>
     <textarea id="remarks" placeholder="Clinical remarks / interpretation to appear on the report"></textarea>
   </div>
 
@@ -285,6 +325,8 @@
 <script src="clinical.js"></script>
 <script src="gli-global-data.js"></script>
 <script src="spirometry.js"></script>
+<script src="guidelines.js"></script>
+<script src="charts.js"></script>
 <script src="config.js"></script>
 <script src="storage.js"></script>
 <script src="drive-sync.js"></script>
@@ -307,38 +349,54 @@ const esc = s => String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>'
 /* ---------- Equations live in equations.js (FOTEQ) ---------- */
 const ETH = {indo_european:'Indo-European', dravidian:'Dravidian', mixed:'Mixed'};
 const f2 = v => (v === null || v === undefined || isNaN(v)) ? '-' : v.toFixed(2);
+let _autoFilledAntlia = false;
 
-/* Single source of truth for screen + PDF */
-function evaluate() {
-  syncHeightToCm();
-  const age = num('age'), sex = $('sex').value, height = num('height'), weight = num('weight');
-  if (!age || !height || !weight) return null;
-  const bmiInfo = getBmiInfo(weight, height, age);
-  const smoke = getSmokeExposure();
+function resolveFotDevice(age) {
   const ped = age < 18;
-  const eth = $('ethnicity').value;
   let devId, dev;
   if (ped) {
     devId = $('pedDevice').value;
     dev = FOTEQ.DEVICES[devId];
   } else {
     devId = $('adultDevice').value;
-    dev = FOTEQ.ADULT_DEVICES[devId] || FOTEQ.ADULT;
+    if (devId === 'pulmoscan') {
+      dev = FOTEQ.DEVICES.pulmoscan;
+    } else {
+      dev = FOTEQ.ADULT_DEVICES[devId] || FOTEQ.ADULT;
+    }
   }
-  const pred = dev.predict(sex, age, height, weight, eth);
+  return { ped, devId, dev };
+}
+
+/* Single source of truth for screen + PDF */
+function evaluate() {
+  syncHeightToCm();
+  const age = num('age'), sex = $('sex').value, height = num('height'), weight = num('weight');
+  if (!age || !height) return null;
+  const bmiInfo = weight ? getBmiInfo(weight, height, age) : null;
+  const smoke = getSmokeExposure();
+  const { ped, devId, dev } = resolveFotDevice(age);
+  const eth = $('ethnicity').value;
+  const needsWeight = dev.needsWeight !== false;
+  const hasWeight = weight != null && weight > 0;
+  const pred = (hasWeight || !needsWeight) ? dev.predict(sex, age, height, weight || 0, eth) : null;
   // Update 2.0: study-range warnings for adults too (De Lung India 2020: 18-81 y) + caution over 60 y.
   const warnings = FOTEQ.rangeWarnings(dev, age, height);
   const cautions = FOTEQ.rangeCautions(dev, age);
+  if (!pred && needsWeight) {
+    cautions.push('Weight (kg) is required by this FOT reference equation — enter weight to compute FOT predicted values and z-scores (spirometry and BDR still compute without weight).');
+  }
   const approxNotes = (dev.approx && dev.approxNote) ? [dev.approxNote] : [];
-  const hiKey = (pred.r20 ? 'r20' : (pred.r19 ? 'r19' : null));
+  const hiKey = pred ? (pred.r20 ? 'r20' : (pred.r19 ? 'r19' : null)) : null;
   const hiName = dev.rLabel || (hiKey === 'r20' ? 'R20' : 'R19');
   // Update 2.1 units: values are typed in the unit chosen (raw); equations need cmH2O (m); results are shown back
   // in the chosen unit. Fres (Hz) is never converted.
   const uid = fotUnit(), U = FOTUNITS.get(uid), D = FOTUNITS.dp(uid);
   const raw = { r5: num('r5'), rhi: num('rhi'), x5: num('x5'), ax: num('ax'), fres: num('fres'),
+                x5insp: num('x5insp'), x5exp: num('x5exp'), covR5: num('covR5'),
                 r5post: num('r5post'), x5post: num('x5post'), axpost: num('axpost') };
   const m = {};
-  for (const k in raw) m[k] = k === 'fres' ? raw[k] : FOTUNITS.toCm(raw[k], uid);
+  for (const k in raw) m[k] = (k === 'fres' || k === 'covR5') ? raw[k] : FOTUNITS.toCm(raw[k], uid);
   const unitWarn = FOTUNITS.plausibility(m, uid);
   const show = (v, kind) => (kind === 'fres' ? v : FOTUNITS.fromCm(v, uid));
   const fmt = (v, kind) => (v === null || v === undefined || isNaN(v)) ? '-' : show(v, kind).toFixed(kind === 'fres' ? 2 : D);
@@ -347,9 +405,11 @@ function evaluate() {
     if (meas === null) return;
     const dp = kind === 'fres' ? 2 : D;
     if (!p) {
-      const note = kind === 'fres'
-        ? 'Measured only — no Fres reference equation for this device'
-        : 'No equation in this reference set';
+      const note = !pred && needsWeight
+        ? 'Enter weight (kg) for reference equation'
+        : kind === 'fres'
+          ? 'Measured only — no Fres reference equation for this device'
+          : 'No equation in this reference set';
       rows.push({ name, unit, meas, measCm, pred: null, z: null, limit: '-', interp: note, severity: 'muted', dp });
       return;
     }
@@ -358,25 +418,49 @@ function evaluate() {
     const limit = kind === 'x' ? `LLN ${fmt(p.lln, kind)} (ULN ${fmt(p.uln, kind)})` : `ULN ${fmt(p.uln, kind)} / LLN ${fmt(p.lln, kind)}`;
     rows.push({ name, unit, meas, measCm, pred: show(p.pred, kind), z, limit, interp, severity, dp });
   };
-  add('R5', U.ascii, raw.r5, m.r5, pred.r5, 'r');
-  add(hiName, U.ascii, raw.rhi, m.rhi, hiKey ? pred[hiKey] : null, 'r');
-  if (raw.r5 !== null && raw.rhi !== null) add('R5-' + (hiName.replace(/^R/, '')), U.ascii, +(raw.r5 - raw.rhi).toFixed(D + 1), m.r5 - m.rhi, pred.r5_19 || null, 'r');
-  add('X5', U.ascii, raw.x5, m.x5, pred.x5, 'x');
-  add('AX', U.axAscii, raw.ax, m.ax, pred.ax, 'r');
-  add('Fres', 'Hz', raw.fres, raw.fres, pred.fres, 'fres');
-  // BDR is a % change, the same in any unit; pre/post shown as typed.
-  const bdr = [];
-  if (raw.r5 !== null && raw.r5post !== null && raw.r5 !== 0) { const c = (raw.r5post - raw.r5) / raw.r5 * 100; bdr.push(['R5', raw.r5, raw.r5post, c, 'Decrease >= 40%', c <= -40]); }
-  if (raw.x5 !== null && raw.x5post !== null && raw.x5 !== 0) { const c = (raw.x5post - raw.x5) / Math.abs(raw.x5) * 100; bdr.push(['X5', raw.x5, raw.x5post, c, 'Increase >= 50%', c >= 50]); }
-  if (raw.ax !== null && raw.axpost !== null && raw.ax !== 0) { const c = (raw.axpost - raw.ax) / raw.ax * 100; bdr.push(['AX', raw.ax, raw.axpost, c, 'Decrease >= 80%', c <= -80]); }
+  add('R5', U.ascii, raw.r5, m.r5, pred && pred.r5, 'r');
+  add(hiName, U.ascii, raw.rhi, m.rhi, pred && hiKey ? pred[hiKey] : null, 'r');
+  if (raw.r5 !== null && raw.rhi !== null) add('R5-' + (hiName.replace(/^R/, '')), U.ascii, +(raw.r5 - raw.rhi).toFixed(D + 1), m.r5 - m.rhi, pred ? (pred.r5_19 || null) : null, 'r');
+  add('X5', U.ascii, raw.x5, m.x5, pred && pred.x5, 'x');
+  add('AX', U.axAscii, raw.ax, m.ax, pred && pred.ax, 'r');
+  add('Fres', 'Hz', raw.fres, raw.fres, pred && pred.fres, 'fres');
+  const bdr = FOTEQ.evaluateBDR(raw, raw, m, m);
+  const efl = FOTEQ.evaluateEFL(m.x5insp, m.x5exp);
+  if (efl) {
+    efl.deltaDisplay = FOTUNITS.fromCm(efl.deltaCm, uid);
+    efl.thresholdDisplay = FOTUNITS.fromCm(efl.thresholdCm, uid);
+  }
+  const qc = FOTEQ.evaluateQC(raw.covR5, age);
+  const fotSummary = FOTEQ.summarizeFOT({ rows, bdr, efl, qc });
+  const spiroExtras = { fef2575: num('fef2575'), pef: num('pef'), fef2575post: num('fef2575post'), pefpost: num('pefpost') };
   const spiro = FOTSPIRO.interpret({ sex, age, height,
-    pre: { fev1: num('fev1'), fvc: num('fvc'), fef2575: num('fef2575'), pef: num('pef') },
-    post: { fev1: num('fev1post'), fvc: num('fvcpost'), fef2575: num('fef2575post'), pef: num('pefpost') } });
+    pre: { fev1: num('fev1'), fvc: num('fvc'), fef2575: spiroExtras.fef2575, pef: spiroExtras.pef },
+    post: { fev1: num('fev1post'), fvc: num('fvcpost'), fef2575: spiroExtras.fef2575post, pef: spiroExtras.pefpost } });
+  const correlation = FOTEQ.correlateFOTAndSpirometry(fotSummary, spiro);
+  const suggestions = (typeof FOTGUIDELINES !== 'undefined' && FOTGUIDELINES.suggest)
+    ? FOTGUIDELINES.suggest({
+        age, sex, bmiInfo, smoke,
+        fot: { rows, bdr, efl, qc, fotSummary, approx: !!dev.approx, warnings, cautions, unitWarn },
+        spiro
+      })
+    : null;
   const ftin = FOTCLIN.cmToFeetInches(height);
-  return { age, sex, height, weight, heightFtIn: ftin, bmiInfo, smoke, ped, devId, dev, eth, warnings, cautions, unitWarn, approxNotes, rows, bdr, hiName, spiro,
+  return { age, sex, height, weight, heightFtIn: ftin, bmiInfo, smoke, ped, devId, dev, eth, warnings, cautions, unitWarn, approxNotes, rows, bdr, efl, qc, fotSummary, correlation, suggestions, hiName, spiro, spiroExtras,
     unitId: uid, unit: U, measuredCm: m, measuredRaw: raw,
-    refShort: dev.short, refFull: ped ? (dev.ref || '') : (dev.ref || 'De et al., Lung India 2020;37:30-36 (Resmon Pro Full, Indian adults)'),
+    refShort: dev.short, refFull: dev.ref || 'De et al., Lung India 2020;37:30-36 (Resmon Pro Full, Indian adults)',
     deviceLabel: dev.label, approx: !!dev.approx };
+}
+
+function copySuggestionsToRemarks() {
+  const r = evaluate();
+  if (!r || !r.suggestions || !r.suggestions.summaryText) {
+    alert('Enter FOT and/or spirometry measurements first to generate suggestions.');
+    return;
+  }
+  const el = $('remarks');
+  const cur = el.value.trim();
+  el.value = cur ? (cur + '\n\n' + r.suggestions.summaryText) : r.suggestions.summaryText;
+  el.focus();
 }
 
 function calculate() {
@@ -384,20 +468,31 @@ function calculate() {
   const ped = age !== null && age < 18;
   $('deviceWrap').style.display = ped ? 'block' : 'none';
   $('adultDeviceWrap').style.display = (age !== null && !ped) ? 'block' : 'none';
-  const pedDev = FOTEQ.DEVICES[$('pedDevice').value];
-  const adultDev = FOTEQ.ADULT_DEVICES[$('adultDevice').value];
-  const dev = ped ? pedDev : adultDev;
-  $('ethnicityWrap').style.display = ped && pedDev.needsEthnicity ? 'block' : 'none';
-  if (ped) $('deviceRef').textContent = 'Source: ' + pedDev.ref;
-  if (!ped && adultDev) {
-    $('adultDeviceRef').textContent = adultDev.approx ? ('Note: ' + adultDev.approxNote) : ('Source: De et al., Lung India 2020;37:30-36');
-    $('adultApproxWarn').style.display = adultDev.approx ? 'block' : 'none';
-    $('adultApproxWarn').textContent = adultDev.approx ? adultDev.approxNote : '';
+  // Hide PulmoScan option in adult selector above 19 y unless already selected (where range warning handles it)
+  const adultSel = $('adultDevice');
+  const pulmoOpt = adultSel && adultSel.querySelector('option[value="pulmoscan"]');
+  if (pulmoOpt) {
+    const showPulmo = age === null || (age >= 18 && age <= 19) || adultSel.value === 'pulmoscan';
+    pulmoOpt.style.display = showPulmo ? '' : 'none';
   }
-  $('rHiLabel').textContent = (ped ? (pedDev.rLabel || 'R19') : ((adultDev && adultDev.rLabel) || 'R19')) + ' (' + FOTUNITS.get(fotUnit()).name + ')';
-  // Prefill free-text device when Antlia selected
-  if ((ped && $('pedDevice').value === 'antlia') || (!ped && $('adultDevice').value === 'antlia')) {
-    if (!$('device').value.trim()) $('device').value = 'Antlia FOT (Icaltech, India)';
+  const { devId, dev } = resolveFotDevice(age != null ? age : 30);
+  $('ethnicityWrap').style.display = dev && dev.needsEthnicity ? 'block' : 'none';
+  if (ped && dev) $('deviceRef').textContent = 'Source: ' + dev.ref;
+  if (!ped && dev) {
+    $('adultDeviceRef').textContent = dev.approx ? ('Note: ' + dev.approxNote) : ('Source: ' + (dev.ref || 'De et al., Lung India 2020;37:30-36'));
+    $('adultApproxWarn').style.display = dev.approx ? 'block' : 'none';
+    $('adultApproxWarn').textContent = dev.approx ? dev.approxNote : '';
+  }
+  $('rHiLabel').textContent = ((dev && dev.rLabel) || 'R19') + ' (' + FOTUNITS.get(fotUnit()).name + ')';
+  // Prefill free-text device when Antlia selected; clear only if we auto-filled it
+  if (devId === 'antlia') {
+    if (!$('device').value.trim()) {
+      $('device').value = 'Antlia FOT (Icaltech, India)';
+      _autoFilledAntlia = true;
+    }
+  } else if (_autoFilledAntlia && $('device').value.trim() === 'Antlia FOT (Icaltech, India)') {
+    $('device').value = '';
+    _autoFilledAntlia = false;
   }
   updateBmiField();
   updateHeightBothLabel();
@@ -406,7 +501,7 @@ function calculate() {
   $('fev1fvcpost').value = ratioTxt(num('fev1post'), num('fvcpost'));
   const r = evaluate();
   if (!r) { $('rangeWarn').style.display = 'none';
-    $('output').innerHTML = '<p class="muted">Enter age, height, and weight to calculate predicted values.</p>'; return; }
+    $('output').innerHTML = '<p class="muted">Enter age and height to calculate predicted values.</p>'; return; }
   const allNotes = [...(r.approxNotes||[]), ...r.warnings];
   $('rangeWarn').style.display = allNotes.length ? 'block' : 'none';
   $('rangeWarn').innerHTML = [
@@ -416,21 +511,53 @@ function calculate() {
   const row = (k, v) => `<div class="row"><span class="k">${esc(k)}</span><span class="v">${String(v)}</span></div>`;
   let html = `<h3 style="margin-top:0;font-size:14px;">Reference: ${esc(r.refShort)}</h3>`;
   if (r.unitId !== 'cmh2o') html += `<p class="muted" style="margin:-6px 0 6px;">Values in ${esc(r.unit.name)} as entered (converted to cmH₂O·s/L for the equations: ${esc(r.unit.note)}).</p>`;
-  html += `<p class="muted" style="margin:-6px 0 8px;">Device: ${esc(r.deviceLabel)}${r.ped && r.dev.needsEthnicity ? ' &middot; Ethnicity: ' + ETH[r.eth] : ''}<br>${esc(r.refFull)}</p>`;
+  html += `<p class="muted" style="margin:-6px 0 8px;">Device: ${esc(r.deviceLabel)}${r.dev.needsEthnicity ? ' &middot; Ethnicity: ' + ETH[r.eth] : ''}<br>${esc(r.refFull)}</p>`;
   if (r.approxNotes && r.approxNotes.length) html += `<p class="pill caution" style="display:block;border-radius:8px;margin-bottom:8px;">${esc(r.approxNotes.join(' '))}</p>`;
   if (r.unitWarn.length) html += `<p class="pill abnormal" style="display:block;border-radius:8px;margin-bottom:8px;">Check units: ${esc(r.unitWarn.join(' '))}</p>`;
   if (r.warnings.length) html += `<p class="pill abnormal" style="display:block;border-radius:8px;margin-bottom:8px;">Out of study range: ${esc(r.warnings.join(' '))}</p>`;
   if (r.cautions.length) html += `<p class="pill caution" style="display:block;border-radius:8px;margin-bottom:8px;">Caution: ${esc(r.cautions.join(' '))}</p>`;
-  for (const x of r.rows) {
-    html += row(`${x.name} measured`, `${x.meas} ${x.unit}`);
-    if (x.pred === null) { html += row(`${x.name}`, `<span class="pill caution">${esc(x.interp)}</span>`); continue; }
-    const flag = x.severity === 'abnormal' ? 'abnormal' : x.severity === 'caution' ? 'caution' : 'normal';
-    html += row(`${x.name} predicted`, `${x.pred.toFixed(x.dp)} ${x.unit}`);
-    html += row(`${x.name} z-score`, `${f2(x.z)} <span class="pill ${flag}">${esc(x.interp)}</span>`);
-    html += row(`${x.name} limits`, x.limit);
+  if (r.qc) {
+    html += row('Quality control (CoV R5)', `${r.qc.covR5.toFixed(1)}% <span class="pill ${r.qc.acceptable ? 'normal' : 'abnormal'}">${r.qc.acceptable ? 'Acceptable (<' + r.qc.limit + '%)' : 'High variability (>= ' + r.qc.limit + '% — interpret cautiously)'}</span>`);
   }
-  for (const b of r.bdr) html += row(`${b[0]} BDR`, `${b[3].toFixed(1)}% <span class="pill ${b[5] ? 'abnormal' : 'normal'}">${b[5] ? 'Positive' : 'Negative'}</span>`);
+  if (r.rows.length) {
+    const th = (t, left) => `<th style="text-align:${left ? 'left' : 'right'};border-bottom:1px solid #cbd5e1;padding:4px;">${t}</th>`;
+    const td = (v, left) => `<td style="text-align:${left ? 'left' : 'right'};padding:4px;">${v}</td>`;
+    html += `<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;margin:6px 0 8px;"><thead><tr>${th('Parameter', true)}${th('Measured')}${th('Predicted')}${th('Limits')}${th('z-score')}${th('Result')}</tr></thead><tbody>`;
+    for (const x of r.rows) {
+      const flag = x.severity === 'abnormal' ? 'abnormal' : x.severity === 'caution' ? 'caution' : x.severity === 'muted' ? 'caution' : 'normal';
+      html += `<tr>${td(esc(x.name) + ' <span class="muted">(' + esc(x.unit) + ')</span>', true)}${td(Number(x.meas).toFixed(x.dp))}${td(x.pred === null ? '-' : x.pred.toFixed(x.dp))}${td(esc(x.limit))}${td(f2(x.z))}${td(`<span class="pill ${flag}">${esc(x.interp)}</span>`)}</tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  if (r.efl) {
+    html += row('Tidal EFL (ΔX5 = X5insp − X5exp)', `${r.efl.deltaDisplay.toFixed(FOTUNITS.dp(r.unitId))} ${esc(r.unit.ascii)} <span class="pill ${r.efl.positive ? 'abnormal' : 'normal'}">${r.efl.positive ? 'Flow limitation (>= ' + r.efl.thresholdDisplay.toFixed(FOTUNITS.dp(r.unitId)) + ')' : 'No tidal EFL'}</span>`);
+  }
+  if (r.fotSummary && r.fotSummary.pattern) {
+    html += row('FOT pattern', `<span class="pill ${r.fotSummary.abnormal ? 'abnormal' : 'normal'}">${esc(r.fotSummary.pattern)}</span>`);
+  }
+  for (const b of r.bdr) {
+    html += row(`${b.param} BDR`, `${b.pct >= 0 ? '+' : ''}${b.pct.toFixed(1)}% <span class="pill ${b.positive ? 'sig' : 'caution'}">${b.positive ? 'Significant' : 'Not significant'}</span>`);
+    if (b.caution) html += `<p class="muted" style="margin:2px 0 6px;font-size:12px;color:var(--warn);">Note (${esc(b.param)} BDR): ${esc(b.caution)}</p>`;
+  }
   if (r.spiro) html += spiroHtml(r.spiro);
+  if (typeof FOTCHARTS !== 'undefined' && FOTCHARTS.renderAllHtml) html += FOTCHARTS.renderAllHtml(r);
+  if (r.correlation) html += `<p class="note" style="margin:10px 0 6px;"><strong>${esc(r.correlation)}</strong></p>`;
+  if (r.suggestions) {
+    const sg = r.suggestions;
+    const ul = arr => '<ul style="margin:4px 0 6px 18px;padding:0;font-size:13px;">' + arr.map(x => `<li>${esc(x)}</li>`).join('') + '</ul>';
+    html += `<div style="margin:12px 0;padding:12px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h3 style="margin:0;font-size:14px;color:var(--accent);">Suggested Results (Guideline-Based)</h3>
+        <button type="button" class="secondary no-print" style="padding:4px 10px;font-size:12px;" onclick="copySuggestionsToRemarks()">Copy to Remarks</button>
+      </div>
+      <p style="margin:6px 0;font-weight:700;font-size:13.5px;color:var(--ink);">${esc(sg.headline)}</p>
+      ${sg.cautions.length ? `<div style="color:#9a3412;font-size:12.5px;margin-top:4px;"><strong>Quality / Data Cautions:</strong>${ul(sg.cautions)}</div>` : ''}
+      ${sg.findings.length ? `<div style="font-size:12.5px;margin-top:4px;"><strong>Key Physiological Findings:</strong>${ul(sg.findings)}</div>` : ''}
+      ${sg.considerations.length ? `<div style="font-size:12.5px;margin-top:4px;"><strong>Guideline Considerations:</strong>${ul(sg.considerations)}</div>` : ''}
+      ${sg.nextSteps.length ? `<div style="font-size:12.5px;margin-top:4px;"><strong>Suggested Next Steps:</strong>${ul(sg.nextSteps)}</div>` : ''}
+      <p class="muted" style="margin:4px 0 0;font-size:11px;">Basis: ${esc(sg.guidelines.join(' · '))}. Clinical decision support only — correlate with clinical history and examination.</p>
+    </div>`;
+  }
   if (r.bmiInfo) {
     html += row('BMI', r.bmiInfo.child ? `${r.bmiInfo.value} kg/m² — ${esc(r.bmiInfo.note)}`
       : `${r.bmiInfo.value} kg/m² — Asian/Indian: ${esc(r.bmiInfo.asian)} (WHO: ${esc(r.bmiInfo.who)})`);
@@ -454,10 +581,12 @@ function onFotUnitChange(skipSave) {
   $('r5Label').textContent = 'R5 (' + U.name + ')';
   $('x5Label').textContent = 'X5 (' + U.name + ')';
   $('axLabel').textContent = 'AX (' + U.ax + ')';
+  $('x5inspLabel').textContent = 'Inspiratory X5 (' + U.name + ')';
+  $('x5expLabel').textContent = 'Expiratory X5 (' + U.name + ')';
   $('r5postLabel').textContent = 'Post-BD R5 (' + U.name + ')';
   $('x5postLabel').textContent = 'Post-BD X5 (' + U.name + ')';
   $('axpostLabel').textContent = 'Post-BD AX (' + U.ax + ')';
-  const ex = { r5: 4.5, rhi: 3.8, x5: -1.2, ax: 6.0, r5post: 3.8, x5post: -0.9, axpost: 4.0 };
+  const ex = { r5: 4.5, rhi: 3.8, x5: -1.2, ax: 6.0, x5insp: -0.8, x5exp: -3.8, r5post: 3.8, x5post: -0.9, axpost: 4.0 };
   for (const k in ex) { const el = $(k); el.step = kpa ? '0.001' : '0.01'; el.placeholder = 'e.g. ' + (ex[k] / U.toCm).toFixed(kpa ? 2 : 1); }
   $('fotUnitNote').textContent = id === 'cmh2o' ? 'cmH₂O·s/L is the unit of the Indian and PulmoScan equations; no conversion.'
     : 'Type the values exactly as printed in ' + U.name + '. ' + U.note + '. Results are shown in ' + U.name + '.';
@@ -487,9 +616,9 @@ function initReportFields() {
   $('testDate').value = d.toISOString().slice(0, 10);
 }
 function updatePdfBtn() {
-  const ok = num('age') && num('height') && num('weight');
+  const ok = num('age') && num('height');
   $('pdfBtn').disabled = !ok;
-  $('pdfMsg').textContent = ok ? '' : 'Enter age, height and weight to enable the PDF report.';
+  $('pdfMsg').textContent = ok ? '' : 'Enter age and height to enable the PDF report.';
 }
 
 /* ---------- Spirometry section (screen + PDF; all logic and cut-offs in spirometry.js) ---------- */
@@ -508,7 +637,7 @@ function spiroHtml(sp) {
   const cls = sp.patternKey === 'normal' ? 'normal' : sp.patternKey === 'incomplete' ? 'caution' : 'abnormal';
   h += row('Pattern', `<span class="pill ${cls}">${esc(sp.pattern)}</span>`);
   if (sp.severityLabel) h += row('Severity', esc(sp.severityLabel) + ' — ATS/ERS 2022');
-  for (const b of sp.bdr) h += row(`${b.name} BDR`, `${b.change >= 0 ? '+' : ''}${(b.change * 1000).toFixed(0)} mL = ${b.pctPred.toFixed(1)}% of predicted (${b.pctBase.toFixed(1)}% of baseline) <span class="pill ${b.positive ? 'abnormal' : 'normal'}">${b.positive ? 'Significant (> 10% of predicted)' : 'Not significant'}</span>`);
+  for (const b of sp.bdr) h += row(`${b.name} BDR`, `${b.change >= 0 ? '+' : ''}${(b.change * 1000).toFixed(0)} mL = ${b.pctPred.toFixed(1)}% of predicted (${b.pctBase.toFixed(1)}% of baseline) <span class="pill ${b.positive ? 'sig' : 'caution'}">${b.positive ? 'Significant (> 10% of predicted)' : 'Not significant'}</span>`);
   const g = sp.lines.find(l => l.startsWith('GOLD'));
   if (g) h += row('GOLD (post-BD)', esc(g.replace(/^GOLD /, '')));
   for (const n of sp.notes) h += `<p class="muted" style="margin:6px 0 0;font-size:12px;">${esc(n)}</p>`;
@@ -541,8 +670,8 @@ function spiroPdf(doc, sp, y, o) {
 
 /* ---------- PDF report (uses same equations/thresholds as calculate()) ---------- */
 function downloadPDF() {
-  const age = num('age'), height = num('height'), weight = num('weight');
-  if (!age || !height || !weight) { updatePdfBtn(); alert('Please enter age, height and weight first.'); return; }
+  const age = num('age'), height = num('height');
+  if (!age || !height) { updatePdfBtn(); alert('Please enter age and height first.'); return; }
   if (!window.jspdf || !window.jspdf.jsPDF) { alert('PDF library not loaded. Please reload the page.'); return; }
   if (window.FOTDESKTOP_UI && FOTDESKTOP_UI.licenceBlocksUse && FOTDESKTOP_UI.licenceBlocksUse()) return;
   const built = buildReportDoc();
@@ -552,10 +681,10 @@ function downloadPDF() {
 /* Builds the full report (used by Download PDF and by the desktop Reports-folder save). Returns { doc, fname }. */
 function buildReportDoc() {
   const age = num('age'), sex = $('sex').value, height = num('height'), weight = num('weight');
-  if (!age || !height || !weight || !window.jspdf || !window.jspdf.jsPDF) return null;
+  if (!age || !height || !window.jspdf || !window.jspdf.jsPDF) return null;
   const r = evaluate();
   const rows = r.rows.map(x => [`${x.name} (${x.unit})`, String(x.meas), x.pred === null ? '-' : x.pred.toFixed(x.dp), x.z === null ? '-' : f2(x.z), x.limit, x.interp]);
-  const bdr = r.bdr.map(b => [b[0], String(b[1]), String(b[2]), b[3].toFixed(1) + '%', b[4], b[5] ? 'Positive' : 'Negative']);
+  const bdr = r.bdr.map(b => [b.param, String(b.pre), String(b.post), (b.pct >= 0 ? '+' : '') + b.pct.toFixed(1) + '%', b.rule, b.positive ? 'Significant' : 'Not significant']);
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = doc.internal.pageSize.getWidth(), M = 14;
@@ -576,10 +705,10 @@ function buildReportDoc() {
   const details = [
     ['Patient name', v('ptName'), 'Patient ID / UHID', v('ptId')],
     ['Age', age + ' years', 'Sex', sex === 'male' ? 'Male' : 'Female'],
-    ['Height', height + ' cm (' + ft.ft + "' " + ft.inch + '" )', 'Weight', weight + ' kg'],
+    ['Height', height + ' cm (' + ft.ft + "' " + ft.inch + '" )', 'Weight', weight ? (weight + ' kg') : '-'],
     ['BMI', bmiStr, 'Test date', td],
     ['Referring doctor', v('refDoc'), 'Device (free text)', v('device')],
-    [r.ped && r.dev.needsEthnicity ? 'Ethnicity' : '', r.ped && r.dev.needsEthnicity ? ETH[r.eth] : '', '', ''],
+    [r.dev.needsEthnicity ? 'Ethnicity' : '', r.dev.needsEthnicity ? ETH[r.eth] : '', '', ''],
   ];
   doc.autoTable({ startY: 32, body: details, theme: 'plain', margin: { left: M, right: M },
     styles: { fontSize: 10, cellPadding: 1.4 },
@@ -612,9 +741,9 @@ function buildReportDoc() {
   const colorInterp = data => {
     if (data.section === 'body' && data.column.index === data.table.columns.length - 1) {
       const t = String(data.cell.raw);
-      if (/Positive|Above ULN \(abnormal\)|Below LLN \(more negative/.test(t)) { data.cell.styles.textColor = [185, 28, 28]; data.cell.styles.fontStyle = 'bold'; }
+      if (/^Significant|Positive|Above ULN \(abnormal\)|Below LLN \(more negative/.test(t)) { data.cell.styles.textColor = [185, 28, 28]; data.cell.styles.fontStyle = 'bold'; }
       else if (/^Normal|^Negative/.test(t)) { data.cell.styles.textColor = [4, 120, 87]; data.cell.styles.fontStyle = 'bold'; }
-      else if (/Below LLN|Above ULN \(less negative\)|no Fres reference|No equation|Measured only/i.test(t)) { data.cell.styles.textColor = [71, 85, 105]; }
+      else if (/Below LLN|Above ULN \(less negative\)|no Fres reference|No equation|Measured only|Not significant|Enter weight/i.test(t)) { data.cell.styles.textColor = [71, 85, 105]; }
     }
   };
   doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...blue); doc.text(r.spiro ? 'FOT results' : 'Results', M, y + 2); doc.setTextColor(0);
@@ -623,19 +752,47 @@ function buildReportDoc() {
     body: rows.length ? rows : [[r.spiro ? 'No FOT values entered' : 'No measured values entered', '', '', '', '', '']],
     headStyles: { fillColor: blue }, styles: { fontSize: 9.5, cellPadding: 2 },
     columnStyles: { 4: { cellWidth: 38 }, 5: { cellWidth: 46 } }, didParseCell: colorInterp });
-  y = doc.lastAutoTable.finalY + 6;
+  y = doc.lastAutoTable.finalY + 5;
+
+  const H = doc.internal.pageSize.getHeight();
+  const ensure = need => { if (y + need > H - 20) { doc.addPage(); y = 20; } };
+  const addLine = (txt, bold, color) => {
+    if (!txt) return;
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(bold ? 9.5 : 8.5);
+    doc.setTextColor(...(color || [0, 0, 0]));
+    const ls = doc.splitTextToSize(txt, W - 2 * M);
+    ensure(ls.length * 4.2 + 2);
+    doc.text(ls, M, y);
+    y += ls.length * 4 + 1.5;
+    doc.setTextColor(0);
+  };
+  if (r.qc) addLine(`FOT Quality Control (ERS 2020): CoV of R5 ${r.qc.covR5.toFixed(1)}% (${r.qc.acceptable ? 'Acceptable < ' + r.qc.limit + '%' : 'High variability >= ' + r.qc.limit + '% — interpret cautiously'}).`, false, r.qc.acceptable ? [4, 120, 87] : [185, 28, 28]);
+  if (r.efl) addLine(`Tidal Expiratory Flow Limitation (ΔX5 = X5insp - X5exp): ${r.efl.deltaDisplay.toFixed(FOTUNITS.dp(r.unitId))} ${r.unit.ascii} (${r.efl.positive ? 'Flow limitation present, >= ' + r.efl.thresholdDisplay.toFixed(FOTUNITS.dp(r.unitId)) : 'No tidal EFL'}).`, true, r.efl.positive ? [185, 28, 28] : [4, 120, 87]);
+  if (r.fotSummary && r.fotSummary.pattern) addLine(`FOT Pattern: ${r.fotSummary.pattern}.`, true);
+  y += 2;
 
   if (bdr.length) {
+    ensure(24);
     doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...blue); doc.text('Bronchodilator Response', M, y); doc.setTextColor(0);
     doc.autoTable({ startY: y + 2, margin: { left: M, right: M },
       head: [['Parameter', 'Pre-BD', 'Post-BD', 'Change', 'Threshold', 'Result']], body: bdr,
       headStyles: { fillColor: blue }, styles: { fontSize: 9.5, cellPadding: 2 }, didParseCell: colorInterp });
-    y = doc.lastAutoTable.finalY + 6;
+    y = doc.lastAutoTable.finalY + 4;
+    r.bdr.forEach(b => { if (b.caution) addLine(`Note (${b.param} BDR): ${b.caution}`, false, [180, 83, 9]); });
+    y += 2;
   }
 
-  const H = doc.internal.pageSize.getHeight();
-  const ensure = need => { if (y + need > H - 20) { doc.addPage(); y = 20; } };
-  if (r.spiro) y = spiroPdf(doc, r.spiro, y, { M, W, H, blue });
+  if (typeof FOTCHARTS !== 'undefined' && FOTCHARTS.drawPdfFOTDiagrams) {
+    y = FOTCHARTS.drawPdfFOTDiagrams(doc, r, y, { M, W, H, blue });
+  }
+  if (r.spiro) {
+    y = spiroPdf(doc, r.spiro, y, { M, W, H, blue });
+    if (typeof FOTCHARTS !== 'undefined' && FOTCHARTS.drawPdfSpiroCurves) {
+      y = FOTCHARTS.drawPdfSpiroCurves(doc, r, y, { M, W, H, blue });
+    }
+  }
+  if (r.correlation) { addLine(r.correlation, true, blue); y += 2; }
   // BMI + smoking
   ensure(28);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...blue); doc.text('Anthropometry & smoking', M, y); doc.setTextColor(0);
@@ -657,6 +814,20 @@ function buildReportDoc() {
   const citeLines = doc.setFontSize(7.5).splitTextToSize('Sources: ' + citeTxt, W - 2 * M);
   ensure(citeLines.length * 3.5 + 4);
   doc.setTextColor(100); doc.setFont('helvetica', 'normal'); doc.text(citeLines, M, y); y += citeLines.length * 3.2 + 4; doc.setTextColor(0);
+
+  const incSugg = $('includeSuggestionsPdf') ? $('includeSuggestionsPdf').checked : true;
+  if (incSugg && r.suggestions) {
+    const sg = r.suggestions;
+    ensure(24);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(...blue); doc.text('Suggested Interpretation (Guideline-Based)', M, y); doc.setTextColor(0);
+    y += 5;
+    addLine(sg.headline, true, [15, 23, 42]);
+    if (sg.cautions.length) addLine('Cautions: ' + sg.cautions.join(' '), false, [180, 83, 9]);
+    if (sg.considerations.length) addLine('Clinical considerations: ' + sg.considerations.join(' '), false, [30, 41, 59]);
+    if (sg.nextSteps.length) addLine('Suggested next steps: ' + sg.nextSteps.join(' '), false, [30, 41, 59]);
+    addLine('Guidelines: ' + sg.guidelines.join('; ') + '. Decision support only — correlate clinically.', false, [100, 116, 139]);
+    y += 2;
+  }
 
   const remarks = $('remarks').value.trim();
   if (remarks) {
@@ -694,6 +865,32 @@ function buildReportDoc() {
 function fotDriveSignIn() { if (window.FOTDRIVE) FOTDRIVE.signIn(); }
 function fotDriveSyncNow() { if (window.FOTDRIVE) FOTDRIVE.syncNow(); }
 function fotDriveSignOut() { if (window.FOTDRIVE) FOTDRIVE.signOut(); }
+function toggleDriveConfig() {
+  const p = $('driveSetupPanel');
+  if (!p) return;
+  const open = p.style.display === 'none';
+  p.style.display = open ? 'block' : 'none';
+  if (open) {
+    if ($('driveOriginHint') && location && location.origin && location.origin !== 'null') {
+      $('driveOriginHint').textContent = location.origin;
+    }
+    if ($('driveClientIdInput') && window.FOTDRIVE && FOTDRIVE.getClientId) {
+      $('driveClientIdInput').value = FOTDRIVE.getClientId() || '';
+    }
+  }
+}
+function saveDriveClientId() {
+  if (!window.FOTDRIVE || !FOTDRIVE.setClientId) return;
+  const val = ($('driveClientIdInput') && $('driveClientIdInput').value || '').trim();
+  if (!val) { alert('Paste your Google OAuth Web Client ID first.'); return; }
+  FOTDRIVE.setClientId(val);
+  $('driveSetupPanel').style.display = 'none';
+}
+function clearDriveClientId() {
+  if (!window.FOTDRIVE || !FOTDRIVE.setClientId) return;
+  if ($('driveClientIdInput')) $('driveClientIdInput').value = '';
+  FOTDRIVE.setClientId('');
+}
 
 /* init */
 initReportFields();
@@ -706,6 +903,7 @@ onSmokeChange();
 calculate();
 updatePdfBtn();
 refreshCompareSelect();
+if (typeof renderSavedTestsPanel === 'function') renderSavedTestsPanel();
 if (window.FOTDRIVE) FOTDRIVE.init();
 </script>
 </body>

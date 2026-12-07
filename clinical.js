@@ -21,9 +21,13 @@
   }
   function cmToFeetInches(cm) {
     const total = cm / 2.54;
-    const ft = Math.floor(total / 12);
-    // 2-decimal inches keeps round-trip within ~0.03 cm
-    const inch = Math.round((total - ft * 12) * 100) / 100;
+    let ft = Math.floor(total / 12);
+    // 2-decimal inches keeps round-trip within ~0.03 cm; roll over 12.00 in to next foot
+    let inch = Math.round((total - ft * 12) * 100) / 100;
+    if (inch >= 12) {
+      ft += 1;
+      inch = Math.round((inch - 12) * 100) / 100;
+    }
     return { ft, inch };
   }
 

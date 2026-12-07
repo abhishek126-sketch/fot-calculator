@@ -1,10 +1,10 @@
-/* fot-calc-v13 — bump CACHE on every deploy so clients drop stale assets.
+/* fot-calc-v14 — bump CACHE on every deploy so clients drop stale assets.
  * Network-first for every file of this app (update 2.1.1): an update shows the next time the app is opened, and the
  * page and its scripts always come from the same version. The cache is only a fallback when offline. */
-const CACHE = 'fot-calc-v13';
+const CACHE = 'fot-calc-v17';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'icon.svg',
-  'units.js', 'equations.js', 'clinical.js', 'gli-global-data.js', 'spirometry.js', 'config.js', 'storage.js', 'drive-sync.js', 'folder-sync.js', 'features.js', 'desktop-ui.js',
+  'units.js', 'equations.js', 'clinical.js', 'gli-global-data.js', 'spirometry.js', 'guidelines.js', 'charts.js', 'config.js', 'storage.js', 'drive-sync.js', 'folder-sync.js', 'features.js', 'desktop-ui.js',
   'vendor/jspdf.umd.min.js', 'vendor/jspdf.plugin.autotable.min.js'
 ];
 self.addEventListener('install', e => {
@@ -23,5 +23,9 @@ self.addEventListener('fetch', e => {
   e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(res => {
     if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(e.request, cp)); }
     return res;
-  }).catch(() => caches.match(e.request).then(r => r || caches.match('index.html'))));
+  }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => {
+    if (r) return r;
+    if (e.request.mode === 'navigate') return caches.match('index.html');
+    return new Response('Offline', { status: 503, statusText: 'Offline' });
+  })));
 });
